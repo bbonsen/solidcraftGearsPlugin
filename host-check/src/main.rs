@@ -79,7 +79,10 @@ fn main() {
     ];
     for (entry, label, params) in cases {
         let label = format!("{entry} {label}");
-        let (host, result) = craft_plugin_wasm::run(Recorder::default(), &manifest, &wasm, entry, &params);
+        // Every type runs through the one `gear` entry the manifest declares.
+        let mut params = params.clone();
+        params["type"] = json!(entry);
+        let (host, result) = craft_plugin_wasm::run(Recorder::default(), &manifest, &wasm, "gear", &params);
         let mut summary: Vec<String> = host.calls.iter().map(|(c, a)| match a.get("points") {
             Some(p) => format!("{c}({} pts)", p.as_array().map_or(0, |v| v.len())),
             None if c == "solid.loft" => format!("{c}({} sections)", a["sections"].as_array().map_or(0, |v| v.len())),
@@ -105,6 +108,8 @@ fn main() {
             Err(e) => println!("   error: {e:?}"),
         }
     }
-    let (_, r) = craft_plugin_wasm::run(Recorder::default(), &manifest, &wasm, "nope", &json!({}));
-    println!("== unknown entry: {:?}", r.err());
+    let (_, r) = craft_plugin_wasm::run(Recorder::default(), &manifest, &wasm, "spur", &json!({}));
+    println!("== undeclared entry `spur`: {:?}", r.err());
+    let (_, r) = craft_plugin_wasm::run(Recorder::default(), &manifest, &wasm, "gear", &json!({"type": "sprocket"}));
+    println!("== unknown type: {:?}", r.err());
 }

@@ -1,11 +1,10 @@
 # Gears: a SolidCraft plugin
 
-Makes gears in SolidCraft. It adds twelve commands to the Plugins group on the Model tab and to the
-Plugins menu. You fill in a
-form, and the plugin computes the tooth profile, then builds it with ordinary SolidCraft
-commands:
+Makes gears in SolidCraft. It adds one **Gear** command to the Plugins group on the Model tab and
+to the Plugins menu. Pick a **Type** in its dialog and the dialog shows that type's fields only;
+the plugin computes the tooth profile, then builds it with ordinary SolidCraft commands:
 
-| Entry | Builds it as |
+| Type | Builds it as |
 |---|---|
 | `spur` | The profile (a closed sketch polyline, plus an optional bore circle), extruded |
 | `helical` | The profile, swept along a straight line on the gear's axis with a twist |
@@ -27,52 +26,61 @@ whole run is a single undo step. The plugin needs no file, network or settings a
 
 ## Install
 
-**Requires SolidCraft 0.43.0 or later.** In SolidCraft 0.42.0, running an entry (even `spur`
-with its default inputs) crashes the app without an error message; the same package works in
-0.43.0. The plugin interface (`craft:plugin@0.1.0`) is the same in both versions, so 0.42.0 also
-installs the plugin and shows its forms; it only fails on Run.
+**Requires SolidCraft 0.46.0 or later** (tested against 0.49.1's plugin loader and runtime). The
+Gear dialog shows and hides fields by type, which SolidCraft's dialogs support from 0.46.0; older
+versions cannot draw it. On SolidCraft 0.43.0–0.45.x, use
+[Gears 0.11.1](https://github.com/bbonsen/solidcraftGearsPlugin/tree/0.11.1-last-for-0.43),
+which has one command per type. (SolidCraft 0.42.0 crashes on Run with any version.)
 
-Download `gears-0.11.1.zip` from the
+Download `gears-0.12.0.zip` from the
 [latest release](https://github.com/bbonsen/solidcraftGearsPlugin/releases/latest). In SolidCraft
 (desktop), open **Preferences > Plugins > Install plugin…** and pick it. It asks for no permissions. You can also install it from a script:
 
 ```json
-[{"command":"plugin.install","params":{"path":"gears-0.11.1.zip"}}]
+[{"command":"plugin.install","params":{"path":"gears-0.12.0.zip"}}]
 ```
 
 To upgrade an earlier version by script, add `"replace": true`. In Preferences, remove the old version first if installing over it is refused.
 
-## Command names
+## The Gear command
 
-Each entry declares two names in its manifest `slots`:
+One command, **Gear** (menu and dialog title "Gear", ribbon label "Gear"). Its first field,
+**Type**, is a dropdown of the twelve types:
 
-- a `menu` slot whose name is the command's title: in the Plugins menu, on its dialog and in the
-  ribbon button's hover text ("Gears: Spur gear");
-- a `ribbon` slot whose name is the short label under its ribbon button ("Spur").
+| Type value | Shown as |
+|---|---|
+| `spur` | Spur gear |
+| `helical` | Helical gear |
+| `herringbone` | Herringbone gear |
+| `internal` | Internal gear |
+| `planetary` | Planetary set |
+| `rack` | Rack and pinion |
+| `bevel` | Bevel gear |
+| `hypoid` | Hypoid gear |
+| `worm` | Worm |
+| `worm-wheel` | Worm wheel |
+| `cycloidal` | Cycloidal gear |
+| `cycloidal-drive` | Cycloidal drive |
 
-That is how SolidCraft 0.43.0 reads slot names. (Its `docs/plugins.md` still describes a
-`ribbon` slot name as the ribbon tab to place the button on; the code puts every plugin button
-in the Model tab's Plugins group and uses the name as the label.)
+Each field carries `x-solidcraft-visible-when`, so the dialog shows only the fields the chosen type
+uses, and leaves the rest out of Run and of the live preview. Fields whose default depends on the
+type (teeth, face width, module, hand, mate and pinion teeth, points per flank) carry
+`x-solidcraft-defaults`; each default matches what the plugin uses when the field is left out. The
+sections below list each type's fields.
 
-| Entry | Title | Ribbon label |
-|---|---|---|
-| `spur` | Spur gear | Spur |
-| `helical` | Helical gear | Helical |
-| `herringbone` | Herringbone gear | Herringbone |
-| `internal` | Internal gear | Internal |
-| `planetary` | Planetary gear set | Planetary |
-| `rack` | Rack and pinion | Rack |
-| `bevel` | Bevel gear | Bevel |
-| `hypoid` | Hypoid gear | Hypoid |
-| `worm` | Worm | Worm |
-| `worm-wheel` | Worm wheel | Worm wheel |
-| `cycloidal` | Cycloidal gear | Cycloidal |
-| `cycloidal-drive` | Cycloidal drive | Cyclo drive |
+From a script, run the `gear` entry with a `type` (default `spur`):
 
-SolidCraft does not take plugin icons yet: every button shows its generic plugin icon.
-`icons/` holds an icon for each command, ready for when it does:
+```json
+[{"command":"plugin.run","params":{"path":"plugins/gears","approval":"…","entry":"gear",
+  "params":{"type":"helical","teeth":24,"helix_angle":25}}}]
+```
 
-![The twelve command icons at 96 px and at 24 px in light and dark themes](icons/contact-sheet.png)
+`tools/make_manifest.py` writes `package/plugin.json`: edit the field list there.
+
+SolidCraft does not take plugin icons yet: the Gear button shows its generic plugin icon.
+`icons/` holds an icon for each type, ready for when it does (`spur.svg` suits the Gear button):
+
+![The twelve type icons at 96 px and at 24 px in light and dark themes](icons/contact-sheet.png)
 
 They are drawn from the plugin's own geometry code (`cargo run --example icons` rewrites them):
 the real tooth outlines for spur, internal, planetary, rack and pinion, worm wheel and both
@@ -83,7 +91,7 @@ apart. They follow SolidCraft's icon conventions where a plugin can: `viewBox="0
 no fixed size, artwork centred inside 5…59, 2.55-unit lines with round caps and joins, and only
 `currentColor`, so SolidCraft can tint them for its light and dark themes.
 
-## Inputs (entry `spur`)
+## Inputs (type `spur`)
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -153,7 +161,7 @@ The worm and the cycloidal drive draw none.
   gives the shift that cures it (about 0.41 for 10 teeth at 20°). On helical gears the shift is
   in the normal plane. A mate shifted the opposite way (x2 = −x1) keeps the standard centre
   distance. Otherwise the gears sit further apart, at the operating distance from
-  inv αw = inv α + 2·tan α·(x1 + x2)/(z1 + z2); the reply gives the formula. The `rack` entry
+  inv αw = inv α + 2·tan α·(x1 + x2)/(z1 + z2); the reply gives the formula. The `rack` type
   moves a shifted pinion out by x × module so it stays in mesh. Planetary sets have no shift
   input, because placing the planets relies on standard centre distances.
 - **Root fillet** replaces the sharp corner where the flank meets the root circle with an arc of
@@ -165,9 +173,9 @@ The worm and the cycloidal drive draw none.
   a crowned spur is a loft through 7 sections (`solid.loft`) instead of an extrude. Crowning is
   only available on straight-toothed spur gears.
 
-Internal, bevel, hypoid, worm and cycloidal entries do not take these modifications.
+Internal, bevel, hypoid, worm and cycloidal types do not take these modifications.
 
-## Extra inputs (entry `helical`)
+## Extra inputs (type `helical`)
 
 `helical` takes every input above, plus:
 
@@ -192,14 +200,14 @@ Two helical gears on parallel shafts mesh when they have the same normal module,
 and helix angle, and **opposite hands**. Their centres sit (z1 + z2) × transverse module / 2
 apart.
 
-## Herringbone (entry `herringbone`)
+## Herringbone (type `herringbone`)
 
 Takes the same inputs as `helical`, with a default face width of 20 mm. `hand` is the hand of
 the half on the +normal side; the other half has the opposite hand. A mating herringbone gear
 needs the same helix angle and the opposite hand. The halves cancel each other's thrust, so the
 gear needs no thrust bearing.
 
-## Straight bevel gears (entry `bevel`, shafts at 90°)
+## Straight bevel gears (type `bevel`, shafts at 90°)
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -220,7 +228,7 @@ point of it straight towards the cone apex.
 To make the mate, swap `teeth` and `mate_teeth`. The two axes meet at 90° at the cone apex, which
 is `apex_distance_mm` (returned) along each gear's axis from its heel plane.
 
-## Worms (entry `worm`) and worm wheels (entry `worm-wheel`)
+## Worms (type `worm`) and worm wheels (type `worm-wheel`)
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -248,7 +256,7 @@ crosses the worm's at 90°, `centre_distance_mm` (returned) away. A real worm wh
 its rim curves to wrap around the worm. This one is not, so the teeth touch at points rather
 than along lines. That is fine for light loads and 3D printing.
 
-## Internal gears (entry `internal`)
+## Internal gears (type `internal`)
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -269,7 +277,7 @@ ring's centre. Keep the ring at least 12 teeth larger than the pinion (15 below 
 interfere. Below about 34 teeth at 20°, the ring's tips lie inside the base circle, so their
 innermost part is radial rather than involute; the reply warns.
 
-## Planetary gear sets (entry `planetary`)
+## Planetary gear sets (type `planetary`)
 
 ![A 12/18/48 set with three planets](preview-planetary.png)
 
@@ -291,12 +299,12 @@ The ring has sun + 2 × planet teeth. Every gear is a component of its own (see
 the carrier circle (the first on +x), each turned so it meshes with both the sun and the ring.
 
 Planets can only be spaced evenly when (sun teeth + ring teeth) divides by the number of planets,
-and neighbouring planets must not touch; the entry refuses a set that breaks either rule and says
+and neighbouring planets must not touch; the command refuses a set that breaks either rule and says
 which. With the ring held, the sun drives the carrier at 1 + ring/sun teeth : 1 (5 : 1 for the
 default set). The reply also gives the carrier radius and each planet's centre for building a
 carrier.
 
-## Cycloidal gears (entries `cycloidal` and `cycloidal-drive`)
+## Cycloidal gears (types `cycloidal` and `cycloidal-drive`)
 
 ![Cycloidal teeth in mesh, and a cycloidal drive](preview-cycloidal.png)
 
@@ -349,10 +357,10 @@ It builds two bodies:
 One turn of the input eccentric moves the disc back by one lobe, so the output turns at
 1 / (pins − 1) of the input speed, in the opposite direction. With the default 60 points per
 lobe, the outline's straight segments sit within about 0.008 mm of the true curve.
-The entry refuses an eccentricity or pin size that would make the disc's outline fold over
+The command refuses an eccentricity or pin size that would make the disc's outline fold over
 itself, and output holes that do not fit.
 
-## Rack and pinion (entry `rack`)
+## Rack and pinion (type `rack`)
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -372,12 +380,12 @@ y = module and the roots at y = −1.25 × module. The pinion is placed over the
 with its pitch circle touching the pitch line, and turned so one of its tooth gaps straddles that
 tooth. The rack and the pinion are components of their own. One pinion turn moves the rack
 π × module × pinion teeth.
-Any spur gear from the `spur` entry with the same module and pressure angle meshes with the rack.
+Any spur gear of type `spur` with the same module and pressure angle meshes with the rack.
 
-## Hypoid gears (entry `hypoid`, an approximation)
+## Hypoid gears (type `hypoid`, an approximation)
 
 A hypoid pair is a spiral bevel pair whose pinion axis is offset from the gear's, so the shafts
-cross without meeting. This entry builds one member per run; run it twice, with `member` set
+cross without meeting. This type builds one member per run; run it twice, with `member` set
 to `gear` and then `pinion` and the other inputs unchanged.
 
 | Field | Default | Meaning |
@@ -432,7 +440,7 @@ would differ near the root.
 ```bash
 rustup target add wasm32-unknown-unknown
 cargo install wasm-tools
-./build.sh          # tests, builds the component, writes gears-0.11.1.zip
+./build.sh          # tests, builds the component, writes gears-0.12.0.zip
 ```
 
 `host-check/` runs the packaged component inside SolidCraft's real runtime crate
@@ -440,7 +448,7 @@ cargo install wasm-tools
 checkout next to this repository:
 
 ```bash
-git clone --depth 1 https://github.com/tangency-labs/solidcraft ../solidcraft
+git clone --depth 1 --branch v0.49.1 https://github.com/tangency-labs/solidcraft ../solidcraft
 cd host-check && cargo run --release
 ```
 
@@ -453,8 +461,8 @@ MIT OR Apache-2.0).
 - It runs sandboxed: no WASI, no network, and fuel, memory and deadline limits.
 - It can only call the SolidCraft commands listed in the manifest's `runtime.commands`.
   These are the same commands MCP clients use. It gets JSON results back.
-- `runtime.entries` declares each entry's input schema. SolidCraft draws the form from that
-  schema and calls the component's `execute(entry, params)` export.
+- `runtime.entries` declares each entry's input schema (this plugin has one, `gear`). SolidCraft
+  draws the form from that schema and calls the component's `execute(entry, params)` export.
 - A successful call is committed as one undo step. Any error rolls back the whole call.
 - Plugins can't keep data between runs yet. The `storage` capability will add that.
   There are no custom panels and no parametric re-run: changing the gear means running
@@ -462,11 +470,13 @@ MIT OR Apache-2.0).
 
 ## Status
 
-`spur` 0.10.0 has been run in SolidCraft 0.43.0. Every entry has been run in SolidCraft's plugin
+`spur` 0.10.0 has been run in SolidCraft 0.43.0. Every type has been run in SolidCraft's plugin
 runtime with a host that records each command call, but the others have not yet been tried in
 the SolidCraft app itself. That includes the components, their placement with `occurrence.move`
 and the pitch sketches added in 0.11.0. The plugin is built for `craft:plugin@0.1.0`, which
-SolidCraft 0.43.0 runs and 0.49.1 still serves unchanged. A crowned spur's loft through 7 sections of
+SolidCraft 0.43.0 runs and 0.49.1 still serves unchanged. 0.12.0's single Gear dialog has been
+checked with SolidCraft 0.46.0's and 0.49.1's own manifest loaders and 0.49.1's input preparation
+(each type receives exactly its own fields), but not yet drawn in the app. A crowned spur's loft through 7 sections of
 hundreds of segments each is also untested in the app. Sweeping a profile with hundreds of segments,
 with a twist or a scale, is the heaviest step. If it is slow or fails, lower `flank_points`.
 The joins between worm sections and between herringbone halves meet face to face, which is the

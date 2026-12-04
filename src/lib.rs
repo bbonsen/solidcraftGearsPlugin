@@ -431,6 +431,29 @@ fn crown_thinning(c: f64, z: f64, b: f64) -> f64 {
     2.0 * c * t * t
 }
 
+/// Runs an entry. `gear` is the one the manifest declares: its `type` picks the kind (default
+/// `spur`). The kinds' own names are also accepted as entries, for direct calls.
+pub fn run_entry(host: &mut dyn Host, entry: &str, params: &Value) -> Result<Value, Failure> {
+    let ty = if entry == "gear" {
+        match params.get("type") {
+            None | Some(Value::Null) => "spur",
+            Some(v) => v.as_str().ok_or_else(|| Failure::Input("type", "must be a gear type name".into()))?,
+        }
+    } else {
+        entry
+    };
+    let kind = Kind::from_entry(ty).ok_or_else(|| {
+        if entry == "gear" {
+            Failure::Input("type", format!("unknown gear type `{ty}`"))
+        } else {
+            Failure::Input("entry", format!("unknown entry {entry}"))
+        }
+    })?;
+    let mut out = build(host, kind, params)?;
+    out["type"] = json!(ty);
+    Ok(out)
+}
+
 /// Build a gear. `params` is the entry's JSON input.
 pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, Failure> {
     let c = common(params)?;
@@ -801,7 +824,13 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
                 backlash: c.backlash,
                 flank_points: c.flank_points,
                 rim: num(params, "rim", 3.0 * module)?,
-                mods: Mods { shift: 0.0, ..mods(params)? },
+                // Planetary sets take no profile shift: the planets' placement needs standard centre distances.
+                mods: Mods {
+                    shift: 0.0,
+                    root_fillet: num(params, "root_fillet", 0.0)?,
+                    tip_relief: num(params, "tip_relief", 0.0)?,
+                    relief_length: num(params, "relief_length", 0.0)?,
+                },
             };
             let thickness = length(params, "thickness", 10.0)?;
             let (placements, ring_rot) = p.placements().map_err(profile_err)?;
@@ -1171,13 +1200,10 @@ mod component {
     struct Plugin;
     impl exports::craft::plugin::entry::Guest for Plugin {
         fn execute(entry: String, params: String) -> Result<String, PluginError> {
-            let Some(kind) = super::Kind::from_entry(&entry) else {
-                return Err(PluginError::InvalidInput(FieldFailure { field: "entry".into(), reason: format!("unknown entry {entry}") }));
-            };
             let params: Value = serde_json::from_str(&params).map_err(|e| {
                 PluginError::InvalidInput(FieldFailure { field: "params".into(), reason: e.to_string() })
             })?;
-            match super::build(&mut Wasm, kind, &params) {
+            match super::run_entry(&mut Wasm, &entry, &params) {
                 Ok(v) => Ok(v.to_string()),
                 Err(Failure::Input(field, reason)) => {
                     Err(PluginError::InvalidInput(FieldFailure { field: field.into(), reason }))
@@ -1840,13 +1866,10 @@ mod tests {
                 assert!(allowed.contains(&c.as_str()), "{label}: {c} is not in the manifest's commands");
             }
         }
-        // And every entry the code knows is declared, with pitch_geometry where it draws one.
-        for e in m["runtime"]["entries"].as_array().unwrap() {
-            let name = e["name"].as_str().unwrap();
-            let kind = Kind::from_entry(name).unwrap_or_else(|| panic!("{name} has no code"));
-            let has = e["input_schema"]["properties"].get("pitch_geometry").is_some();
-            assert_eq!(has, !matches!(kind, Kind::Worm | Kind::CycloidalDrive), "{name}");
-        }
+        // One Gear entry; its Type lists every kind the code builds.
+        let entries = m["runtime"]["entries"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["name"], json!("gear"));
     }
 
     /// A design that already holds things: `document.inspect` reports `doc`.
@@ -1924,6 +1947,151 @@ mod tests {
         let mut h = Busy(Fake::default(), json!({"bodies": ["Rack m2 x20"]}));
         let out = build(&mut h, Kind::Rack, &json!({})).unwrap();
         assert_eq!((out["body"].clone(), out["pinion"]["body"].clone()), (json!("Rack m2 x20 (2)"), json!("Pinion z16 m2 (2)")));
+    }
+
+    fn gear_schema() -> Value {
+        let m: Value = serde_json::from_str(include_str!("../package/plugin.json")).unwrap();
+        m["runtime"]["entries"][0]["input_schema"].clone()
+    }
+
+    fn types() -> Vec<String> {
+        gear_schema()["properties"]["type"]["oneOf"].as_array().unwrap().iter().map(|o| o["const"].as_str().unwrap().to_owned()).collect()
+    }
+
+    /// The manifest's conditions only ever test `type`, with `eq` or `in`.
+    fn holds(cond: &Value, ty: &str) -> bool {
+        assert_eq!(cond["field"], json!("type"), "{cond}");
+        match (cond.get("eq"), cond.get("in")) {
+            (Some(v), None) => v == ty,
+            (None, Some(list)) => list.as_array().unwrap().iter().any(|v| v == ty),
+            _ => panic!("condition {cond}"),
+        }
+    }
+
+    fn visible(prop: &Value, ty: &str) -> bool {
+        prop.get("x-solidcraft-visible-when").is_none_or(|c| holds(c, ty))
+    }
+
+    #[test]
+    fn the_type_dropdown_covers_every_kind_and_comes_first() {
+        let schema = gear_schema();
+        assert_eq!(schema["required"], json!(["type"]), "required fields come first in the dialog");
+        // Declared first, for hosts that keep the declared order (serde_json's map sorts keys,
+        // so read the manifest's text).
+        let text = include_str!("../package/plugin.json");
+        let props = text.find("\"properties\"").unwrap();
+        let first_key = text[props + 13..].split('"').nth(1);
+        assert_eq!(first_key, Some("type"));
+        let types = types();
+        assert_eq!(types.len(), 12);
+        for t in &types {
+            assert!(Kind::from_entry(t).is_some(), "{t} has no builder");
+        }
+        // Every condition names real types; every conditional default fits its field.
+        for (key, prop) in schema["properties"].as_object().unwrap() {
+            if let Some(c) = prop.get("x-solidcraft-visible-when") {
+                let list: Vec<&Value> = match (c.get("eq"), c.get("in")) {
+                    (Some(v), None) => vec![v],
+                    (None, Some(l)) => l.as_array().unwrap().iter().collect(),
+                    _ => panic!("{key}: {c}"),
+                };
+                assert!(!list.is_empty() && list.iter().all(|v| types.iter().any(|t| *v == t)), "{key}: {c}");
+            }
+            for rule in prop.get("x-solidcraft-defaults").and_then(Value::as_array).into_iter().flatten() {
+                for t in &types {
+                    let _ = holds(&rule["when"], t);
+                }
+                let v = &rule["value"];
+                if let Some(x) = v.as_f64() {
+                    assert!(prop.get("minimum").is_none_or(|m| x >= m.as_f64().unwrap()), "{key}: {rule}");
+                    assert!(prop.get("maximum").is_none_or(|m| x <= m.as_f64().unwrap()), "{key}: {rule}");
+                } else {
+                    let ok = prop["oneOf"].as_array().is_some_and(|o| o.iter().any(|o| o["const"] == *v));
+                    assert!(ok, "{key}: {rule}");
+                }
+            }
+        }
+    }
+
+    /// Parsed for every type (by `common`), used only where the dialog shows them.
+    const COMMON: [&str; 4] = ["bore", "backlash", "flank_points", "pitch_geometry"];
+
+    fn bad_field(ty: &str, key: &str) -> Option<&'static str> {
+        let mut params = json!({"type": ty});
+        params[key] = json!("bogus");
+        match run_entry(&mut Fake::default(), "gear", &params) {
+            Ok(_) => None,
+            Err(Failure::Input(field, _)) => Some(field),
+            Err(e) => panic!("{ty} {key}: {e:?}"),
+        }
+    }
+
+    #[test]
+    fn every_field_the_dialog_shows_is_used_and_hidden_ones_change_nothing() {
+        let schema = gear_schema();
+        for ty in types() {
+            // Every type builds from the dialog's defaults alone.
+            let mut h = Fake::default();
+            run_entry(&mut h, "gear", &json!({"type": ty})).unwrap_or_else(|e| panic!("{ty}: {e:?}"));
+            for (key, prop) in schema["properties"].as_object().unwrap() {
+                if key == "type" {
+                    continue;
+                }
+                let refused = bad_field(&ty, key);
+                if visible(prop, &ty) {
+                    assert_eq!(refused, Some(key.as_str()), "{ty}: the dialog shows `{key}` but the plugin ignores it");
+                } else if !COMMON.contains(&key.as_str()) {
+                    assert_eq!(refused, None, "{ty}: the plugin reads `{key}`, which the dialog hides");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_gear_entry_builds_each_type_exactly_as_its_own_builder() {
+        for ty in types() {
+            let kind = Kind::from_entry(&ty).unwrap();
+            let (mut a, mut b) = (Fake::default(), Fake::default());
+            let out = run_entry(&mut a, "gear", &json!({"type": ty, "pitch_geometry": true})).unwrap();
+            build(&mut b, kind, &json!({"pitch_geometry": true})).unwrap();
+            assert_eq!(a.0, b.0, "{ty}");
+            assert_eq!(out["type"], json!(ty));
+        }
+        // No type means spur; a wrong one is refused before anything is built.
+        let mut h = Fake::default();
+        assert_eq!(run_entry(&mut h, "gear", &json!({})).unwrap()["type"], json!("spur"));
+        for bad in [json!({"type": "sprocket"}), json!({"type": 3})] {
+            let mut h = Fake::default();
+            assert!(matches!(run_entry(&mut h, "gear", &bad), Err(Failure::Input("type", _))), "{bad}");
+            assert!(h.0.is_empty());
+        }
+        assert!(matches!(run_entry(&mut Fake::default(), "nope", &json!({})), Err(Failure::Input("entry", _))));
+    }
+
+    #[test]
+    fn type_dependent_defaults_match_the_plugins_own() {
+        // Each conditional default is what the plugin would use with the field left out, so the
+        // dialog and a script that omits the field build the same gear.
+        let schema = gear_schema();
+        for (key, prop) in schema["properties"].as_object().unwrap() {
+            if key == "type" {
+                continue;
+            }
+            for ty in types() {
+                if !visible(prop, &ty) {
+                    continue;
+                }
+                let rules = prop.get("x-solidcraft-defaults").and_then(Value::as_array).cloned().unwrap_or_default();
+                let shown = rules.iter().find(|r| holds(&r["when"], &ty)).map(|r| r["value"].clone()).or_else(|| prop.get("default").cloned());
+                let Some(shown) = shown else { continue };
+                let (mut a, mut b) = (Fake::default(), Fake::default());
+                let mut with = json!({"type": ty});
+                with[key] = shown.clone();
+                run_entry(&mut a, "gear", &with).unwrap_or_else(|e| panic!("{ty} {key}={shown}: {e:?}"));
+                run_entry(&mut b, "gear", &json!({"type": ty})).unwrap();
+                assert_eq!(a.0, b.0, "{ty}: `{key}` defaults to {shown} in the dialog but not in the plugin");
+            }
+        }
     }
 }
 
