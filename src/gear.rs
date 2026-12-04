@@ -726,6 +726,23 @@ pub struct Planetary {
 /// A part's outline, placed: points in the sketch plane and its centre.
 pub type Placed = (Vec<[f64; 2]>, [f64; 2]);
 
+/// Where a part built about its own origin (tooth 0 on +x) goes: its centre in the sketch plane
+/// and its turn about the plane's normal, radians, counter-clockwise.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placement {
+    pub centre: [f64; 2],
+    pub turn: f64,
+}
+
+impl Placement {
+    pub const ORIGIN: Placement = Placement { centre: [0.0, 0.0], turn: 0.0 };
+
+    /// `pts` turned and moved into place.
+    pub fn apply(&self, pts: &[[f64; 2]]) -> Vec<[f64; 2]> {
+        place(pts.to_vec(), self.turn, self.centre).0
+    }
+}
+
 fn place(pts: Vec<[f64; 2]>, rot: f64, centre: [f64; 2]) -> Placed {
     let (sin, cos) = rot.sin_cos();
     (pts.iter().map(|p| [p[0] * cos - p[1] * sin + centre[0], p[0] * sin + p[1] * cos + centre[1]]).collect(), centre)
@@ -798,12 +815,11 @@ impl Planetary {
         Ok(())
     }
 
-    /// (sun, planets, ring) outlines in place. The sun has a tooth on +x and planet 0 sits on +x.
-    pub fn layout(&self) -> Result<(Placed, Vec<Placed>, Placed), (&'static str, String)> {
+    /// Each planet's placement (the first on +x) and the ring's turn. The sun sits at the origin
+    /// unturned, with a tooth on +x.
+    pub fn placements(&self) -> Result<(Vec<Placement>, f64), (&'static str, String)> {
         self.validate()?;
         let (zs, zp, zr) = (f64::from(self.sun_teeth), f64::from(self.planet_teeth), f64::from(self.ring_teeth()));
-        let sun = place(self.spur(self.sun_teeth).profile()?, 0.0, [0.0, 0.0]);
-        let planet = self.spur(self.planet_teeth).profile()?;
         let a = self.carrier_radius();
         let mut planets = Vec::new();
         let mut ring_rot = 0.0;
@@ -814,7 +830,7 @@ impl Planetary {
             // The planet faces the sun (direction th + π) with the mirrored phase, half a tooth on:
             // a gap where the sun has a tooth.
             let psi = th + PI - PI * (1.0 - 2.0 * f) / zp;
-            planets.push(place(planet.clone(), psi, [a * th.cos(), a * th.sin()]));
+            planets.push(Placement { centre: [a * th.cos(), a * th.sin()], turn: psi });
             if i == 0 {
                 // The ring meets planet 0 on the far side (direction th) with the same phase
                 // sense, half a tooth on. Even spacing makes this hold for every planet.
@@ -822,6 +838,30 @@ impl Planetary {
                 ring_rot = th - (g + 0.5) * 2.0 * PI / zr;
             }
         }
+        Ok((planets, ring_rot))
+    }
+
+    /// The planet outline about its own origin, tooth 0 on +x.
+    pub fn planet_profile(&self) -> Result<Vec<[f64; 2]>, (&'static str, String)> {
+        self.spur(self.planet_teeth).profile()
+    }
+
+    /// The sun outline, at the origin.
+    pub fn sun_profile(&self) -> Result<Vec<[f64; 2]>, (&'static str, String)> {
+        self.spur(self.sun_teeth).profile()
+    }
+
+    /// Pitch radii of the sun and of each planet.
+    pub fn pitch_radii(&self) -> (f64, f64) {
+        (self.spur(self.sun_teeth).circles().pitch, self.spur(self.planet_teeth).circles().pitch)
+    }
+
+    /// (sun, planets, ring) outlines in place. The sun has a tooth on +x and planet 0 sits on +x.
+    pub fn layout(&self) -> Result<(Placed, Vec<Placed>, Placed), (&'static str, String)> {
+        let (placements, ring_rot) = self.placements()?;
+        let sun = (self.sun_profile()?, [0.0, 0.0]);
+        let planet = self.planet_profile()?;
+        let planets = placements.iter().map(|p| (p.apply(&planet), p.centre)).collect();
         let ring = (self.ring().profile(ring_rot)?, [0.0, 0.0]);
         Ok((sun, planets, ring))
     }
@@ -916,9 +956,15 @@ impl CycloidalGear {
     /// (this gear at the origin, its mate in mesh on +x). Cycloidal gears run correctly only at
     /// exactly this centre distance.
     pub fn pair(&self) -> Result<(Placed, Placed), (&'static str, String)> {
+        let m = self.mate_placement();
+        Ok(((self.profile()?, [0.0, 0.0]), (m.apply(&self.mate().profile()?), m.centre)))
+    }
+
+    /// Where the mate goes: on +x at the centre distance, turned so a gap faces this gear's
+    /// tooth on +x.
+    pub fn mate_placement(&self) -> Placement {
         let a = self.pitch_radius() + self.mate().pitch_radius();
-        let z2 = f64::from(self.mate_teeth);
-        Ok(((self.profile()?, [0.0, 0.0]), place(self.mate().profile()?, PI - PI / z2, [a, 0.0])))
+        Placement { centre: [a, 0.0], turn: PI - PI / f64::from(self.mate_teeth) }
     }
 }
 
@@ -1109,14 +1155,16 @@ impl Rack {
     /// `pinion`'s profile placed in mesh over rack tooth `i`: centre on (tooth centre, pitch
     /// radius), turned so a tooth gap straddles that rack tooth. Returns (points, centre).
     pub fn pinion_in_mesh(&self, pinion: &SpurGear, i: u32) -> Result<(Vec<[f64; 2]>, [f64; 2]), (&'static str, String)> {
-        let pts = pinion.profile()?;
+        let p = self.pinion_placement(pinion, i);
+        Ok((p.apply(&pinion.profile()?), p.centre))
+    }
+
+    /// Where `pinion` goes to mesh over rack tooth `i`.
+    pub fn pinion_placement(&self, pinion: &SpurGear, i: u32) -> Placement {
         // A shifted pinion's reference circle sits x × module above the pitch line.
         let centre = [self.tooth_centre(i), pinion.circles().pitch + pinion.mods.shift * pinion.module];
         // The profile's tooth 0 is on +x, so a gap is centred at π/z; turn it to point down.
-        let rot = -PI / 2.0 - PI / f64::from(pinion.teeth);
-        let (sin, cos) = rot.sin_cos();
-        let pts = pts.iter().map(|p| [p[0] * cos - p[1] * sin + centre[0], p[0] * sin + p[1] * cos + centre[1]]).collect();
-        Ok((pts, centre))
+        Placement { centre, turn: -PI / 2.0 - PI / f64::from(pinion.teeth) }
     }
 }
 

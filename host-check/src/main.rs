@@ -9,12 +9,20 @@ struct Recorder { calls: Vec<(String, Value)>, log: Vec<String>, committed: bool
 
 impl PluginHost for Recorder {
     fn command_catalog(&self) -> Vec<CommandSchema> {
-        ["sketch.create", "sketch.line", "sketch.circle.center", "sketch.finish", "solid.extrude", "solid.sweep", "solid.loft"]
+        ["sketch.create", "sketch.line", "sketch.circle.center", "sketch.finish", "solid.extrude", "solid.sweep", "solid.loft", "component.create", "component.activate", "occurrence.move"]
             .iter()
             .map(|n| CommandSchema { name: n.to_string(), input_schema: json!({"type":"object"}), output_schema: json!({}), effect: Effect::Edit, group: None })
             .collect()
     }
-    fn run_command(&mut self, name: &str, args: &Value) -> Result<Value> { self.calls.push((name.into(), args.clone())); Ok(json!({"ok": true})) }
+    fn run_command(&mut self, name: &str, args: &Value) -> Result<Value> {
+        self.calls.push((name.into(), args.clone()));
+        // Like SolidCraft's component.create: the new component, its parent and its placement.
+        if name == "component.create" {
+            let n = self.calls.iter().filter(|(c, _)| c == "component.create").count() as u64;
+            return Ok(json!({"component": n, "name": args["name"], "parent": 0, "occurrence": 100 + n, "grounded": false}));
+        }
+        Ok(json!({"ok": true}))
+    }
     fn begin_transaction(&mut self) -> Result<()> { Ok(()) }
     fn commit_transaction(&mut self) -> Result<()> { self.committed = true; Ok(()) }
     fn rollback_transaction(&mut self) -> Result<()> { self.rolled_back = true; Ok(()) }
@@ -56,6 +64,10 @@ fn main() {
         ("rack", "pinion 10 shifted 0.5", json!({"pinion_teeth": 10, "profile_shift": 0.5, "root_fillet": 0.3})),
         ("planetary", "filleted and relieved", json!({"root_fillet": 0.38, "tip_relief": 0.05})),
         ("cycloidal", "60:10 pair", json!({})),
+        ("planetary", "pitch circles, XZ plane", json!({"pitch_geometry": true, "plane": "XZ"})),
+        ("rack", "pitch line and circle", json!({"pitch_geometry": true})),
+        ("bevel", "pitch circle at the heel", json!({"pitch_geometry": true})),
+        ("spur", "bad: pitch_geometry \"yes\"", json!({"pitch_geometry": "yes"})),
         ("cycloidal", "bad: 3 teeth", json!({"mate_teeth": 3})),
         ("cycloidal-drive", "defaults", json!({})),
         ("cycloidal-drive", "bore 10, 6 output holes", json!({"disc_bore": 10, "output_holes": 6, "output_pin_diameter": 4, "output_circle_diameter": 34})),
@@ -72,6 +84,10 @@ fn main() {
         }).collect();
         println!("== {label}: committed={} rolled_back={}", host.committed, host.rolled_back);
         summary.dedup();
+        let parts = host.calls.iter().filter(|(c, _)| c == "component.create").count();
+        let moves = host.calls.iter().filter(|(c, _)| c == "occurrence.move").count();
+        let pitch = host.calls.iter().filter(|(_, a)| a["construction"] == json!(true)).count();
+        println!("   components: {parts}  moved into mesh: {moves}  pitch curves: {pitch}");
         println!("   calls ({}): {}", host.calls.len(), summary.join(" -> "));
         match result {
             Ok(v) => {

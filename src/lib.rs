@@ -4,7 +4,7 @@
 
 pub mod gear;
 
-use gear::{BevelGear, CycloidalDrive, CycloidalGear, Hypoid, InternalGear, Mods, Planetary, Rack, SpurGear, Worm};
+use gear::{BevelGear, CycloidalDrive, CycloidalGear, Hypoid, InternalGear, Mods, Placement, Planetary, Rack, SpurGear, Worm};
 use serde_json::{json, Value};
 use std::f64::consts::PI;
 
@@ -101,6 +101,8 @@ struct Common {
     bore: f64,
     backlash: f64,
     flank_points: u32,
+    /// Draw each gear's pitch circle (a rack's pitch line) as construction geometry.
+    pitch: bool,
 }
 
 fn common(params: &Value) -> Result<Common, Failure> {
@@ -115,6 +117,10 @@ fn common(params: &Value) -> Result<Common, Failure> {
         bore: num(params, "bore", 0.0)?,
         backlash: num(params, "backlash", 0.0)?,
         flank_points: int(params, "flank_points", 8)?,
+        pitch: match params.get("pitch_geometry") {
+            None | Some(Value::Null) => false,
+            Some(v) => v.as_bool().ok_or_else(|| Failure::Input("pitch_geometry", "must be true or false".into()))?,
+        },
     })
 }
 
@@ -151,6 +157,95 @@ fn profile_err((f, r): (&'static str, String)) -> Failure {
 /// Sketch a closed profile (and optional bore at the origin) on `plane`, `offset` mm along its normal.
 fn sketch_profile(host: &mut dyn Host, plane: &str, offset: f64, name: &str, pts: &[[f64; 2]], bore: f64) -> Result<(), Failure> {
     sketch_profile_at(host, plane, offset, name, pts, bore, [0.0, 0.0])
+}
+
+/// The sketch plane's x and y axes and normal in the coordinates of the component it is in.
+/// Sketch axes: XY → (+X, +Y), XZ → (+X, −Z), YZ → (+Y, +Z); each normal is x × y.
+fn plane_axes(plane: &str) -> [[f64; 3]; 3] {
+    match plane {
+        "XZ" => [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]],
+        "YZ" => [[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]],
+        _ => [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+    }
+}
+
+/// The rigid move (row-major 3 × 4) that takes a part built about its component's origin on
+/// `plane` to `place`: a turn about the plane's normal, then the move to the centre.
+fn placement_matrix(plane: &str, place: Placement) -> Vec<f64> {
+    let [u, v, n] = plane_axes(plane);
+    let (sin, cos) = place.turn.sin_cos();
+    let mut m = Vec::with_capacity(12);
+    for i in 0..3 {
+        for j in 0..3 {
+            // R = cos·(u uᵀ + v vᵀ) + sin·(v uᵀ − u vᵀ) + n nᵀ turns u towards v.
+            m.push(round(cos * (u[i] * u[j] + v[i] * v[j]) + sin * (v[i] * u[j] - u[i] * v[j]) + n[i] * n[j]));
+        }
+        m.push(round(place.centre[0] * u[i] + place.centre[1] * v[i]));
+    }
+    m
+}
+
+/// A gear being built in a component of its own.
+struct Part {
+    /// The component it was made in, active again once the part is done.
+    parent: Value,
+    /// Its placement there, for moving it into mesh.
+    occurrence: Value,
+}
+
+/// Construction geometry for a part's pitch.
+enum Pitch {
+    None,
+    /// A pitch circle of this radius about the part's origin.
+    Circle(f64),
+    /// A pitch line along x from 0 to this length (a rack).
+    Line(f64),
+}
+
+/// Starts `name` as a component of its own inside the active one, not grounded so it can be
+/// moved, and makes it active so everything built next lands in it.
+fn begin_part(host: &mut dyn Host, name: &str) -> Result<Part, Failure> {
+    let made = host.run("component.create", json!({"name": name, "grounded": false}))?;
+    let parent = made.get("parent").filter(|v| !v.is_null()).cloned().unwrap_or(json!(0));
+    let occurrence = made.get("occurrence").cloned().unwrap_or(Value::Null);
+    Ok(Part { parent, occurrence })
+}
+
+/// Finishes a part: its pitch sketch when asked for (made after the body, so it is never
+/// part of a profile), the component it was made in active again, and the part moved into
+/// `place` when that is not the origin.
+fn end_part(host: &mut dyn Host, c: &Common, part: Part, name: &str, pitch: Pitch, offset: f64, place: Placement) -> Result<(), Failure> {
+    if c.pitch {
+        match pitch {
+            Pitch::None => {}
+            Pitch::Circle(r) => {
+                let mut args = json!({"plane": c.plane, "name": format!("{name} pitch circle")});
+                if offset != 0.0 {
+                    args["offset"] = json!(round(offset));
+                }
+                host.run("sketch.create", args)?;
+                host.run("sketch.circle.center", json!({"center": [0.0, 0.0], "radius": round(r), "construction": true}))?;
+                host.run("sketch.finish", json!({}))?;
+            }
+            Pitch::Line(len) => {
+                let mut args = json!({"plane": c.plane, "name": format!("{name} pitch line")});
+                if offset != 0.0 {
+                    args["offset"] = json!(round(offset));
+                }
+                host.run("sketch.create", args)?;
+                host.run("sketch.line", json!({"points": [[0.0, 0.0], [round(len), 0.0]], "construction": true}))?;
+                host.run("sketch.finish", json!({}))?;
+            }
+        }
+    }
+    host.run("component.activate", json!({"component": part.parent}))?;
+    if place != Placement::ORIGIN {
+        if part.occurrence.is_null() {
+            return Err(Failure::Command("component.create".into(), format!("no placement came back for {name}, so it cannot be moved into mesh")));
+        }
+        host.run("occurrence.move", json!({"occurrence": part.occurrence, "matrix": placement_matrix(c.plane, place)}))?;
+    }
+    Ok(())
 }
 
 fn sketch_profile_at(
@@ -334,6 +429,7 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
                 _ => format!("Worm wheel z{} m{} {}", g.teeth, round(g.transverse_module()), if right { "RH" } else { "LH" }),
             };
             host.progress(0.1, "sketching profile");
+            let part = begin_part(host, &name)?;
             sketch_profile(host, c.plane, 0.0, &name, &pts, c.bore)?;
             let mut out = describe(&g, &name);
             let crowning = crown0;
@@ -357,7 +453,7 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
                 host.run("solid.loft", json!({"sections": sections, "operation": "new", "body_name": name}))?;
             } else if kind == Kind::Spur {
                 host.progress(0.6, "extruding");
-                host.run("solid.extrude", json!({"distance": thickness, "operation": "new", "body_name": name}))?;
+                host.run("solid.extrude", json!({"sketch": name, "distance": thickness, "operation": "new", "body_name": name}))?;
             } else {
                 // Right hand: the teeth turn right-handed about the axis as they advance along it,
                 // which is the sweep's positive twist (right hand about the direction of travel).
@@ -369,6 +465,8 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
                 out["hand"] = json!(if right { "right" } else { "left" });
                 out["twist_deg"] = json!(twist);
             }
+            end_part(host, &c, part, &name, Pitch::Circle(g.circles().pitch), thickness, Placement::ORIGIN)?;
+            out["component"] = json!(name);
             out["profile_points"] = json!(pts.len());
             if crown0 > 0.0 {
                 out["crowning_mm"] = json!(crown0);
@@ -393,6 +491,7 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
             let twist = g.twist(half).to_degrees() * if right { 1.0 } else { -1.0 };
             let (upper, lower, axis) = (name.clone(), format!("{name} lower"), format!("{name} axis"));
             host.progress(0.1, "sketching profiles");
+            let part = begin_part(host, &name)?;
             sketch_profile(host, c.plane, half, &upper, &pts, c.bore)?;
             sketch_profile(host, c.plane, half, &lower, &pts, c.bore)?;
             sketch_axis(host, c.plane, &axis, &[("up".into(), half, thickness), ("down".into(), half, 0.0)])?;
@@ -403,9 +502,11 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
             }
             host.progress(0.7, "sweeping lower half");
             sweep(host, &lower, &axis, "down", &name, false, json!({"twist": deg(-twist)}))?;
+            end_part(host, &c, part, &name, Pitch::Circle(g.circles().pitch), thickness, Placement::ORIGIN)?;
             host.progress(1.0, "done");
             let mut out = describe(&g, &name);
             merge(&mut out, json!({
+                "component": name,
                 "upper_hand": if right { "right" } else { "left" },
                 "twist_each_half_deg": twist.abs(),
                 "profile_points": pts.len(),
@@ -424,12 +525,17 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
                 face_width: num(params, "face_width", 0.0)?,
             };
             let name = format!("Bevel gear z{}:{} m{}", b.teeth, b.mate_teeth, b.module);
+            b.profile().map_err(profile_err)?;
+            let part = begin_part(host, &name)?;
             let pts = cone_gear(host, &c, &b, &name, 0.0)?;
+            // The pitch circle at the heel, where the module is given.
+            end_part(host, &c, part, &name, Pitch::Circle(b.pitch_radius()), 0.0, Placement::ORIGIN)?;
             let delta = b.pitch_angle();
             let len = b.axial_length();
             host.progress(1.0, "done");
             Ok(json!({
                 "body": name,
+                "component": name,
                 "teeth": b.teeth,
                 "mate_teeth": b.mate_teeth,
                 "module_mm": b.module,
@@ -461,21 +567,26 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
             // Check the pinion before any command runs.
             let pinion = if pinion_teeth > 0 {
                 let g = r.pinion_with(pinion_teeth, c.flank_points, mods(params)?);
-                let (pts, centre) = r.pinion_in_mesh(&g, r.teeth / 2).map_err(profile_err)?;
+                // Built about its own origin, then placed over the middle rack tooth.
+                let pts = g.profile().map_err(profile_err)?;
+                let place = r.pinion_placement(&g, r.teeth / 2);
                 let bore = num(params, "pinion_bore", 0.0)?;
                 check_bore(bore, g.circles().root).map_err(|_| {
                     Failure::Input("pinion_bore", format!("must be 0 (none) or less than {:.3} mm", 1.8 * g.circles().root))
                 })?;
-                Some((g, pts, centre, bore))
+                Some((g, pts, place, bore))
             } else {
                 None
             };
             let name = format!("Rack m{} x{}", r.module, r.teeth);
             host.progress(0.1, "sketching rack");
+            let part = begin_part(host, &name)?;
             sketch_profile(host, c.plane, 0.0, &name, &rack_pts, 0.0)?;
             host.run("solid.extrude", json!({"sketch": name, "distance": thickness, "operation": "new", "body_name": name}))?;
+            end_part(host, &c, part, &name, Pitch::Line(r.length()), thickness, Placement::ORIGIN)?;
             let mut out = json!({
                 "body": name,
+                "component": name,
                 "teeth": r.teeth,
                 "module_mm": r.module,
                 "pressure_angle_deg": r.pressure_angle,
@@ -484,12 +595,17 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
                 "pitch_line": "sketch y = 0; tips at y = module, root at y = -1.25 module, back at y = -1.25 module - back",
                 "rack_points": rack_pts.len(),
             });
-            if let Some((g, pts, centre, bore)) = pinion {
+            if let Some((g, pts, place, bore)) = pinion {
                 let pname = format!("Pinion z{} m{}", g.teeth, g.module);
+                let centre = place.centre;
                 host.progress(0.5, "sketching pinion");
-                sketch_profile_at(host, c.plane, 0.0, &pname, &pts, bore, centre)?;
+                let part = begin_part(host, &pname)?;
+                sketch_profile(host, c.plane, 0.0, &pname, &pts, bore)?;
                 host.run("solid.extrude", json!({"sketch": pname, "distance": thickness, "operation": "new", "body_name": pname}))?;
+                // A shifted pinion's circle is its reference pitch circle, x × module off the line.
+                end_part(host, &c, part, &pname, Pitch::Circle(g.circles().pitch), thickness, place)?;
                 let mut p = describe(&g, &pname);
+                p["component"] = json!(pname);
                 if let Some(o) = p.as_object_mut() {
                     o.remove("centre_distance_note");
                 }
@@ -537,7 +653,10 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
                 h.offset,
                 if right { "RH" } else { "LH" }
             );
+            m.bevel.profile().map_err(profile_err)?;
+            let part = begin_part(host, &name)?;
             let pts = cone_gear(host, &c, &m.bevel, &name, twist)?;
+            end_part(host, &c, part, &name, Pitch::Circle(m.bevel.pitch_radius()), 0.0, Placement::ORIGIN)?;
             host.progress(1.0, "done");
             let facts = |mm: &gear::HypoidMember| {
                 json!({
@@ -554,6 +673,7 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
             };
             Ok(json!({
                 "body": name,
+                "component": name,
                 "member": if build_pinion { "pinion" } else { "gear" },
                 "hand": if right { "right" } else { "left" },
                 "twist_deg": twist,
@@ -584,10 +704,12 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
             let gc = g.circles();
             let name = format!("Internal gear z{} m{}", g.teeth, g.module);
             host.progress(0.1, "sketching ring");
+            let part = begin_part(host, &name)?;
             // The outer circle and the toothed inner outline: the region between them is the ring.
             sketch_profile(host, c.plane, 0.0, &name, &pts, 2.0 * g.outer_radius())?;
             host.progress(0.6, "extruding");
             host.run("solid.extrude", json!({"sketch": name, "distance": thickness, "operation": "new", "body_name": name}))?;
+            end_part(host, &c, part, &name, Pitch::Circle(gc.pitch), thickness, Placement::ORIGIN)?;
             host.progress(1.0, "done");
             let mut warnings = Vec::new();
             if pinion_teeth > 0 && g.teeth < pinion_teeth + g.min_difference() {
@@ -601,6 +723,7 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
             }
             Ok(json!({
                 "body": name,
+                "component": name,
                 "teeth": g.teeth,
                 "module_mm": g.module,
                 "pressure_angle_deg": g.pressure_angle,
@@ -627,7 +750,13 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
                 mods: Mods { shift: 0.0, ..mods(params)? },
             };
             let thickness = length(params, "thickness", 10.0)?;
-            let ((sun, _), planets, (ring, _)) = p.layout().map_err(profile_err)?;
+            let (placements, ring_rot) = p.placements().map_err(profile_err)?;
+            let (sun, planet, ring) = (
+                p.sun_profile().map_err(profile_err)?,
+                p.planet_profile().map_err(profile_err)?,
+                p.ring().profile(ring_rot).map_err(profile_err)?,
+            );
+            let (sun_r, planet_r) = p.pitch_radii();
             let sun_bore = num(params, "sun_bore", 0.0)?;
             check_bore(sun_bore, p.carrier_radius() - module * f64::from(p.planet_teeth) / 2.0 - 1.25 * module)
                 .map_err(|f| match f { Failure::Input(_, r) => Failure::Input("sun_bore", r), other => other })?;
@@ -638,27 +767,26 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
             let z = p.ring_teeth();
             let tag = format!("z{}/{}/{} m{}", p.sun_teeth, p.planet_teeth, z, module);
             let mut bodies = Vec::new();
-            let mut extrude = |host: &mut dyn Host, name: &str| -> Result<(), Failure> {
+            // Each gear: a component of its own, built about its origin, then placed.
+            let mut gear = |host: &mut dyn Host, name: &str, pts: &[[f64; 2]], bore: f64, pitch: Pitch, place: Placement| -> Result<(), Failure> {
+                let part = begin_part(host, name)?;
+                sketch_profile(host, c.plane, 0.0, name, pts, bore)?;
                 host.run("solid.extrude", json!({"sketch": name, "distance": thickness, "operation": "new", "body_name": name}))?;
+                end_part(host, &c, part, name, pitch, thickness, place)?;
                 bodies.push(name.to_string());
                 Ok(())
             };
             host.progress(0.05, "sun");
-            let sun_name = format!("Sun {tag}");
-            sketch_profile(host, c.plane, 0.0, &sun_name, &sun, sun_bore)?;
-            extrude(host, &sun_name)?;
+            gear(host, &format!("Sun {tag}"), &sun, sun_bore, Pitch::Circle(sun_r), Placement::ORIGIN)?;
             let mut centres = Vec::new();
-            for (i, (pts, centre)) in planets.iter().enumerate() {
-                host.progress(0.1 + 0.6 * i as f32 / planets.len() as f32, "planets");
-                let name = format!("Planet {} {tag}", i + 1);
-                sketch_profile_at(host, c.plane, 0.0, &name, pts, planet_bore, *centre)?;
-                extrude(host, &name)?;
-                centres.push(json!([round(centre[0]), round(centre[1])]));
+            for (i, place) in placements.iter().enumerate() {
+                host.progress(0.1 + 0.6 * i as f32 / placements.len() as f32, "planets");
+                gear(host, &format!("Planet {} {tag}", i + 1), &planet, planet_bore, Pitch::Circle(planet_r), *place)?;
+                centres.push(json!([round(place.centre[0]), round(place.centre[1])]));
             }
             host.progress(0.8, "ring");
-            let ring_name = format!("Ring {tag}");
-            sketch_profile(host, c.plane, 0.0, &ring_name, &ring, 2.0 * p.ring().outer_radius())?;
-            extrude(host, &ring_name)?;
+            // The ring keeps its turn in its outline: it sits on the origin, so it turns about its own axis.
+            gear(host, &format!("Ring {tag}"), &ring, 2.0 * p.ring().outer_radius(), Pitch::Circle(p.ring().circles().pitch), Placement::ORIGIN)?;
             host.progress(1.0, "done");
             let limit = 2.0 / p.pressure_angle.to_radians().sin().powi(2);
             let warnings: Vec<String> = [p.sun_teeth, p.planet_teeth]
@@ -667,7 +795,8 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
                 .map(|t| format!("{t} teeth is below the undercut limit ({limit:.1}): real cut gears would be undercut; these profiles are not"))
                 .collect();
             Ok(json!({
-                "bodies": bodies,
+                "bodies": bodies.clone(),
+                "components": bodies,
                 "sun_teeth": p.sun_teeth,
                 "planet_teeth": p.planet_teeth,
                 "ring_teeth": z,
@@ -695,7 +824,10 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
                 _ => return Err(Failure::Input("build", "must be both or gear".into())),
             };
             let thickness = length(params, "thickness", 6.0)?;
-            let ((gear_pts, _), (mate_pts, mate_centre)) = g.pair().map_err(profile_err)?;
+            let gear_pts = g.profile().map_err(profile_err)?;
+            let mate_pts = g.mate().profile().map_err(profile_err)?;
+            let mate_place = g.mate_placement();
+            let mate_centre = mate_place.centre;
             check_bore(c.bore, g.root_radius())?;
             let mate_bore = num(params, "mate_bore", 0.0)?;
             check_bore(mate_bore, g.mate().root_radius())
@@ -704,18 +836,23 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
             let mate_name = format!("Cycloidal gear z{} m{}", g.mate_teeth, g.module);
             let mate_name = if mate_name == name { format!("{mate_name} mate") } else { mate_name };
             host.progress(0.1, "gear");
+            let part = begin_part(host, &name)?;
             sketch_profile(host, c.plane, 0.0, &name, &gear_pts, c.bore)?;
             host.run("solid.extrude", json!({"sketch": name, "distance": thickness, "operation": "new", "body_name": name}))?;
+            end_part(host, &c, part, &name, Pitch::Circle(g.pitch_radius()), thickness, Placement::ORIGIN)?;
             let mut bodies = vec![name.clone()];
             if both {
                 host.progress(0.5, "mate");
-                sketch_profile_at(host, c.plane, 0.0, &mate_name, &mate_pts, mate_bore, mate_centre)?;
+                let part = begin_part(host, &mate_name)?;
+                sketch_profile(host, c.plane, 0.0, &mate_name, &mate_pts, mate_bore)?;
                 host.run("solid.extrude", json!({"sketch": mate_name, "distance": thickness, "operation": "new", "body_name": mate_name}))?;
+                end_part(host, &c, part, &mate_name, Pitch::Circle(g.mate().pitch_radius()), thickness, mate_place)?;
                 bodies.push(mate_name);
             }
             host.progress(1.0, "done");
             Ok(json!({
-                "bodies": bodies,
+                "bodies": bodies.clone(),
+                "components": bodies,
                 "teeth": g.teeth,
                 "mate_teeth": g.mate_teeth,
                 "module_mm": g.module,
@@ -774,26 +911,31 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
             let disc_name = format!("Cycloid disc {tag}");
             let housing_name = format!("Pin housing {tag}");
             host.progress(0.1, "disc");
-            let disc_pts: Vec<[f64; 2]> = disc.iter().map(|p| [p[0] + e, p[1]]).collect();
+            // The disc is built about its own centre, then placed on the eccentric at (e, 0).
+            let disc_pts = disc.clone();
+            let part = begin_part(host, &disc_name)?;
             host.run("sketch.create", json!({"plane": c.plane, "name": disc_name}))?;
             let pts: Vec<Value> = disc_pts.iter().map(|p| json!([round(p[0]), round(p[1])])).collect();
             host.run("sketch.line", json!({"points": pts, "closed": true}))?;
             if disc_bore > 0.0 {
-                host.run("sketch.circle.center", json!({"center": [round(e), 0.0], "diameter": disc_bore}))?;
+                host.run("sketch.circle.center", json!({"center": [0.0, 0.0], "diameter": disc_bore}))?;
             }
             // Output holes on a circle about the disc's own centre.
             for k in 0..holes {
                 let a = 2.0 * PI * f64::from(k) / f64::from(holes);
-                host.run("sketch.circle.center", json!({"center": [round(e + out_circle * a.cos()), round(out_circle * a.sin())], "diameter": round(hole_d)}))?;
+                host.run("sketch.circle.center", json!({"center": [round(out_circle * a.cos()), round(out_circle * a.sin())], "diameter": round(hole_d)}))?;
             }
             host.run("sketch.finish", json!({}))?;
             if host.cancelled() {
                 return Err(Failure::Cancelled);
             }
             host.run("solid.extrude", json!({"sketch": disc_name, "distance": thickness, "operation": "new", "body_name": disc_name}))?;
+            end_part(host, &c, part, &disc_name, Pitch::None, 0.0, Placement { centre: [e, 0.0], turn: 0.0 })?;
             host.progress(0.6, "housing");
+            let part = begin_part(host, &housing_name)?;
             sketch_profile(host, c.plane, 0.0, &housing_name, &bore, 2.0 * (d.pin_circle + wall))?;
             host.run("solid.extrude", json!({"sketch": housing_name, "distance": thickness, "operation": "new", "body_name": housing_name}))?;
+            end_part(host, &c, part, &housing_name, Pitch::None, 0.0, Placement::ORIGIN)?;
             host.progress(1.0, "done");
             let output = if holes > 0 {
                 json!({"holes": holes, "hole_diameter_mm": hole_d, "pin_diameter_mm": out_pin, "circle_diameter_mm": 2.0 * out_circle,
@@ -802,7 +944,8 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
                 Value::Null
             };
             Ok(json!({
-                "bodies": [disc_name, housing_name],
+                "bodies": [disc_name.clone(), housing_name.clone()],
+                "components": [disc_name, housing_name],
                 "pins": d.pins,
                 "lobes": d.pins - 1,
                 "ratio": d.ratio(),
@@ -838,6 +981,7 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
             let segments: Vec<(String, f64, f64)> =
                 (0..sections).map(|k| (format!("s{k}"), seg * k as f64, seg * (k + 1) as f64)).collect();
             host.progress(0.05, "sketching thread sections");
+            let part = begin_part(host, &name)?;
             let mut points = 0;
             let mut profiles = Vec::with_capacity(sections);
             for k in 0..sections {
@@ -855,9 +999,11 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
                     return Err(Failure::Cancelled);
                 }
             }
+            end_part(host, &c, part, &name, Pitch::None, 0.0, Placement::ORIGIN)?;
             host.progress(1.0, "done");
             Ok(json!({
                 "body": name,
+                "component": name,
                 "starts": w.starts,
                 "hand": if right { "right" } else { "left" },
                 "axial_module_mm": w.module,
@@ -991,6 +1137,12 @@ mod tests {
     impl Host for Fake {
         fn run(&mut self, command: &str, args: Value) -> Result<Value, Failure> {
             self.0.push((command.into(), args));
+            // Like SolidCraft: a new component in component 7 (the active one), with its own
+            // id and placement.
+            if command == "component.create" {
+                let n = self.0.iter().filter(|(c, _)| c == "component.create").count() as u64;
+                return Ok(json!({"component": 100 + n, "parent": 7, "occurrence": 200 + n, "grounded": false}));
+            }
             Ok(json!({}))
         }
         fn progress(&mut self, _: f32, _: &str) {}
@@ -1003,6 +1155,7 @@ mod tests {
     fn issues_sketch_then_extrude() {
         let mut h = Fake::default();
         let out = build(&mut h, Kind::Spur, &json!({"teeth": 24, "module": 1.5, "bore": 8, "thickness": 6})).unwrap();
+        strip(&mut h);
         let cmds: Vec<&str> = h.0.iter().map(|(c, _)| c.as_str()).collect();
         assert_eq!(cmds, ["sketch.create", "sketch.line", "sketch.circle.center", "sketch.finish", "solid.extrude"]);
         assert_eq!(h.0[1].1["closed"], json!(true));
@@ -1023,6 +1176,7 @@ mod tests {
     fn helical_sweeps_along_the_axis_with_twist() {
         let mut h = Fake::default();
         let out = build(&mut h, Kind::Helical, &json!({"teeth": 20, "module": 2, "helix_angle": 30, "thickness": 12})).unwrap();
+        strip(&mut h);
         let cmds: Vec<&str> = h.0.iter().map(|(c, _)| c.as_str()).collect();
         assert_eq!(cmds, ["sketch.create", "sketch.line", "sketch.finish", "sketch.create", "sketch.line", "sketch.finish", "solid.sweep"]);
         // XY profile: path drawn on XZ, where world +Z is sketch -y.
@@ -1038,6 +1192,7 @@ mod tests {
 
         let mut h = Fake::default();
         let out = build(&mut h, Kind::Helical, &json!({"hand": "left", "plane": "YZ", "thickness": 12})).unwrap();
+        strip(&mut h);
         assert!(out["twist_deg"].as_f64().unwrap() < 0.0);
         assert_eq!(h.0[4].1["points"], json!([[0.0, 0.0], [12.0, 0.0]]));
     }
@@ -1051,6 +1206,11 @@ mod tests {
         }
     }
 
+    /// Leaves only the geometry commands: what the older tests check.
+    fn strip(h: &mut Fake) {
+        h.0.retain(|(c, _)| !c.starts_with("component.") && c != "occurrence.move");
+    }
+
     fn names(h: &Fake) -> Vec<&str> {
         h.0.iter().map(|(c, _)| c.as_str()).collect()
     }
@@ -1059,6 +1219,7 @@ mod tests {
     fn herringbone_sweeps_both_halves_out_from_the_middle_with_opposite_twists() {
         let mut h = Fake::default();
         let out = build(&mut h, Kind::Herringbone, &json!({"thickness": 20, "helix_angle": 30, "bore": 6})).unwrap();
+        strip(&mut h);
         assert_eq!(
             names(&h),
             [
@@ -1085,6 +1246,7 @@ mod tests {
     fn bevel_sweeps_towards_the_apex_and_bores_only_itself() {
         let mut h = Fake::default();
         let out = build(&mut h, Kind::Bevel, &json!({"teeth": 20, "mate_teeth": 40, "bore": 8})).unwrap();
+        strip(&mut h);
         assert_eq!(
             names(&h),
             [
@@ -1102,6 +1264,7 @@ mod tests {
         // The mate is the other half of the 90-degree pair.
         let mut h2 = Fake::default();
         let mate = build(&mut h2, Kind::Bevel, &json!({"teeth": 40, "mate_teeth": 20})).unwrap();
+        strip(&mut h);
         let sum = out["pitch_angle_deg"].as_f64().unwrap() + mate["pitch_angle_deg"].as_f64().unwrap();
         assert!((sum - 90.0).abs() < 1e-9);
         assert!((out["cone_distance_mm"].as_f64().unwrap() - mate["cone_distance_mm"].as_f64().unwrap()).abs() < 1e-9);
@@ -1113,6 +1276,7 @@ mod tests {
         // 10 turns of a single-start m2 worm: three sections of 3.33 turns.
         let lead = PI * 2.0;
         let out = build(&mut h, Kind::Worm, &json!({"length": 10.0 * lead})).unwrap();
+        strip(&mut h);
         assert_eq!(out["sections"], json!(3));
         let sweeps: Vec<&Value> = h.0.iter().filter(|(c, _)| c == "solid.sweep").map(|(_, a)| a).collect();
         assert_eq!(sweeps.len(), 3);
@@ -1138,6 +1302,7 @@ mod tests {
     fn worm_wheel_is_a_helical_gear_at_the_worm_lead_angle() {
         let mut h = Fake::default();
         let out = build(&mut h, Kind::WormWheel, &json!({"teeth": 30, "starts": 2, "diameter_factor": 10})).unwrap();
+        strip(&mut h);
         assert_eq!(names(&h).last(), Some(&"solid.sweep"));
         assert!((out["helix_angle_deg"].as_f64().unwrap() - 0.2f64.atan().to_degrees()).abs() < 1e-9);
         assert!((out["pitch_diameter_mm"].as_f64().unwrap() - 60.0).abs() < 1e-9);
@@ -1149,6 +1314,7 @@ mod tests {
     fn rack_builds_the_bar_and_a_meshing_pinion() {
         let mut h = Fake::default();
         let out = build(&mut h, Kind::Rack, &json!({"teeth": 12, "pinion_teeth": 18, "pinion_bore": 6, "thickness": 8})).unwrap();
+        strip(&mut h);
         assert_eq!(
             names(&h),
             [
@@ -1161,11 +1327,14 @@ mod tests {
         assert_eq!(h.0[8].1["operation"], json!("new"));
         // The pinion sits over rack tooth 6, its centre one pitch radius above the pitch line.
         let centre = [6.5 * 2.0 * PI, 18.0];
-        assert_eq!(h.0[6].1["center"], json!([round(centre[0]), round(centre[1])]));
+        // The pinion is built about its own origin (bore there) and moved into mesh afterwards.
+        assert_eq!(h.0[6].1["center"], json!([0.0, 0.0]));
+        assert_eq!(out["pinion"]["centre_in_sketch_mm"], json!([centre[0], centre[1]]));
         assert!((out["pinion"]["rack_travel_per_turn_mm"].as_f64().unwrap() - 36.0 * PI).abs() < 1e-9);
 
         let mut h = Fake::default();
         let out = build(&mut h, Kind::Rack, &json!({"pinion_teeth": 0})).unwrap();
+        strip(&mut h);
         assert_eq!(names(&h), ["sketch.create", "sketch.line", "sketch.finish", "solid.extrude"]);
         assert!(out.get("pinion").is_none());
     }
@@ -1183,8 +1352,10 @@ mod tests {
     fn hypoid_members_are_twisted_cone_sweeps_of_opposite_hand() {
         let mut hg = Fake::default();
         let g = build(&mut hg, Kind::Hypoid, &json!({"member": "gear", "bore": 10})).unwrap();
+        strip(&mut hg);
         let mut hp = Fake::default();
         let p = build(&mut hp, Kind::Hypoid, &json!({"member": "pinion"})).unwrap();
+        strip(&mut hp);
         for h in [&hg, &hp] {
             let sweep = h.0.iter().find(|(c, _)| c == "solid.sweep").map(|(_, a)| a).unwrap();
             assert!(sweep.get("scale").is_some() && sweep.get("twist").is_some());
@@ -1205,6 +1376,7 @@ mod tests {
     fn internal_is_a_ring_sketch_extruded() {
         let mut h = Fake::default();
         let out = build(&mut h, Kind::Internal, &json!({"teeth": 60, "pinion_teeth": 50})).unwrap();
+        strip(&mut h);
         assert_eq!(names(&h), ["sketch.create", "sketch.line", "sketch.circle.center", "sketch.finish", "solid.extrude"]);
         assert_eq!(h.0[2].1["diameter"], json!(2.0 * (62.5 + 6.0)));
         assert_eq!(out["inner_diameter_mm"], json!(116.0));
@@ -1218,6 +1390,7 @@ mod tests {
     fn planetary_builds_sun_planets_and_ring_as_separate_bodies() {
         let mut h = Fake::default();
         let out = build(&mut h, Kind::Planetary, &json!({"sun_teeth": 12, "planet_teeth": 18, "planets": 3, "planet_bore": 5})).unwrap();
+        strip(&mut h);
         let extrudes: Vec<&Value> = h.0.iter().filter(|(c, _)| c == "solid.extrude").map(|(_, a)| a).collect();
         assert_eq!(extrudes.len(), 5);
         assert!(extrudes.iter().all(|e| e["operation"] == json!("new")));
@@ -1226,7 +1399,7 @@ mod tests {
         // Each planet's bore sits at its centre.
         let bores: Vec<&Value> = h.0.iter().filter(|(c, _)| c == "sketch.circle.center").map(|(_, a)| a).collect();
         assert_eq!(bores.len(), 4, "three planet bores and the ring's outer circle");
-        assert_eq!(bores[0]["center"], json!([30.0, 0.0]));
+        assert_eq!(bores[0]["center"], json!([0.0, 0.0]), "built about its own origin, then placed");
         assert_eq!(out["planet_centres_mm"][0], json!([30.0, 0.0]));
 
         let mut h = Fake::default();
@@ -1238,16 +1411,19 @@ mod tests {
     fn cycloidal_builds_a_placed_pair() {
         let mut h = Fake::default();
         let out = build(&mut h, Kind::Cycloidal, &json!({"teeth": 60, "mate_teeth": 10, "module": 1, "mate_bore": 2})).unwrap();
+        strip(&mut h);
         assert_eq!(out["bodies"].as_array().unwrap().len(), 2);
         assert_eq!(out["centre_distance_mm"], json!(35.0));
         let mate_bore = h.0.iter().find(|(c, _)| c == "sketch.circle.center").map(|(_, a)| a).unwrap();
-        assert_eq!(mate_bore["center"], json!([35.0, 0.0]));
+        assert_eq!(mate_bore["center"], json!([0.0, 0.0]), "built about its own origin, then placed");
         let mut h = Fake::default();
         let out = build(&mut h, Kind::Cycloidal, &json!({"build": "gear"})).unwrap();
+        strip(&mut h);
         assert_eq!(out["bodies"].as_array().unwrap().len(), 1);
         // Equal gears get distinct body names.
         let mut h = Fake::default();
         let out = build(&mut h, Kind::Cycloidal, &json!({"teeth": 20, "mate_teeth": 20})).unwrap();
+        strip(&mut h);
         assert_ne!(out["bodies"][0], out["bodies"][1]);
     }
 
@@ -1255,10 +1431,11 @@ mod tests {
     fn cycloidal_drive_builds_disc_with_holes_and_housing() {
         let mut h = Fake::default();
         let out = build(&mut h, Kind::CycloidalDrive, &json!({"disc_bore": 10, "output_holes": 6, "output_pin_diameter": 4, "output_circle_diameter": 34})).unwrap();
+        strip(&mut h);
         assert_eq!(out["ratio"], json!(11.0));
         let holes: Vec<&Value> = h.0.iter().filter(|(c, a)| c == "sketch.circle.center" && a["diameter"] == json!(7.0)).map(|(_, a)| a).collect();
         assert_eq!(holes.len(), 6);
-        assert_eq!(holes[0]["center"], json!([18.5, 0.0]), "on the disc's centre, which is offset by e");
+        assert_eq!(holes[0]["center"], json!([17.0, 0.0]), "about the disc's own centre, which is then placed at (e, 0)");
         let extrudes = h.0.iter().filter(|(c, _)| c == "solid.extrude").count();
         assert_eq!(extrudes, 2);
         // Holes that cannot fit are refused before anything is built.
@@ -1272,6 +1449,7 @@ mod tests {
     fn crowned_spur_is_a_loft_of_thinner_end_sections() {
         let mut h = Fake::default();
         let out = build(&mut h, Kind::Spur, &json!({"teeth": 20, "thickness": 12, "crowning": 0.05, "root_fillet": 0.38})).unwrap();
+        strip(&mut h);
         let loft = h.0.iter().find(|(c, _)| c == "solid.loft").map(|(_, a)| a).unwrap();
         assert_eq!(loft["sections"].as_array().unwrap().len(), 7);
         assert!(h.0.iter().all(|(c, _)| c != "solid.extrude"));
@@ -1298,10 +1476,12 @@ mod tests {
     fn shift_and_undercut_advice_reach_the_reply() {
         let mut h = Fake::default();
         let out = build(&mut h, Kind::Spur, &json!({"teeth": 10})).unwrap();
+        strip(&mut h);
         let w = out["warnings"][0].as_str().unwrap();
         assert!(w.contains("profile shift of 0.415"), "{w}");
         let mut h = Fake::default();
         let out = build(&mut h, Kind::Spur, &json!({"teeth": 10, "profile_shift": 0.45})).unwrap();
+        strip(&mut h);
         assert!(out["warnings"].as_array().unwrap().is_empty());
         assert!(out["centre_distance_note"].as_str().unwrap().contains("x2 = -x1"));
         assert_eq!(out["tip_diameter_mm"], json!(2.0 * (10.0 + 2.0 * 1.45)));
@@ -1313,11 +1493,293 @@ mod tests {
         assert!(build(&mut h, Kind::Planetary, &json!({"root_fillet": 0.38})).is_ok());
         let mut h = Fake::default();
         let out = build(&mut h, Kind::Planetary, &json!({"profile_shift": 0.3, "root_fillet": 0.38})).unwrap();
+        strip(&mut h);
         assert_eq!(out["ring_teeth"], json!(48), "shift is ignored for planetary sets");
         // The rack's pinion moves out with its shift.
         let mut h = Fake::default();
         let out = build(&mut h, Kind::Rack, &json!({"pinion_teeth": 10, "profile_shift": 0.5})).unwrap();
+        strip(&mut h);
         assert!((out["pinion"]["centre_in_sketch_mm"][1].as_f64().unwrap() - 11.0).abs() < 1e-9);
+    }
+
+    const ALL: [(&str, Kind); 13] = [
+        ("spur", Kind::Spur),
+        ("spur crowned", Kind::Spur),
+        ("helical", Kind::Helical),
+        ("herringbone", Kind::Herringbone),
+        ("bevel", Kind::Bevel),
+        ("hypoid", Kind::Hypoid),
+        ("worm", Kind::Worm),
+        ("worm-wheel", Kind::WormWheel),
+        ("rack", Kind::Rack),
+        ("internal", Kind::Internal),
+        ("planetary", Kind::Planetary),
+        ("cycloidal", Kind::Cycloidal),
+        ("cycloidal-drive", Kind::CycloidalDrive),
+    ];
+
+    fn params_for(label: &str, pitch: bool) -> Value {
+        let mut p = match label {
+            "spur crowned" => json!({"crowning": 0.05, "bore": 6}),
+            "worm" => json!({"length": 60}),
+            "rack" => json!({"pinion_bore": 6}),
+            "planetary" => json!({"planet_bore": 4, "sun_bore": 4}),
+            "cycloidal-drive" => json!({"disc_bore": 10, "output_holes": 6, "output_pin_diameter": 4, "output_circle_diameter": 34}),
+            _ => json!({}),
+        };
+        p["pitch_geometry"] = json!(pitch);
+        p
+    }
+
+    /// The parts an entry made: for each component, the commands sent while it was active.
+    fn parts(h: &Fake) -> Vec<Vec<(String, Value)>> {
+        let mut parts = Vec::new();
+        let mut open: Option<Vec<(String, Value)>> = None;
+        for (c, a) in &h.0 {
+            match c.as_str() {
+                "component.create" => {
+                    assert!(open.is_none(), "a component was started inside another");
+                    open = Some(Vec::new());
+                }
+                "component.activate" => parts.push(open.take().expect("activate without a part")),
+                "occurrence.move" => assert!(open.is_none(), "a part is moved only after its component is closed"),
+                _ => open.as_mut().unwrap_or_else(|| panic!("{c} sent outside any part's component")).push((c.clone(), a.clone())),
+            }
+        }
+        assert!(open.is_none(), "a part was left open");
+        parts
+    }
+
+    #[test]
+    fn every_gear_is_its_own_movable_component() {
+        for (label, kind) in ALL {
+            let mut h = Fake::default();
+            build(&mut h, kind, &params_for(label, false)).unwrap();
+            let parts = parts(&h);
+            let expected = match kind {
+                Kind::Rack | Kind::Cycloidal | Kind::CycloidalDrive => 2,
+                Kind::Planetary => 5,
+                _ => 1,
+            };
+            assert_eq!(parts.len(), expected, "{label}");
+            for (c, a) in &h.0 {
+                if c == "component.create" {
+                    // Inside the active component, never grounded, named like the part.
+                    assert_eq!(a["grounded"], json!(false), "{label}");
+                    assert!(a.get("parent").is_none(), "{label}: made in the active component");
+                    assert!(a["name"].as_str().is_some_and(|n| !n.is_empty()), "{label}");
+                }
+                if c == "component.activate" {
+                    // Back to the component that was active, by the id component.create gave.
+                    assert_eq!(a["component"], json!(7), "{label}");
+                }
+            }
+            // Each part has a solid of its own.
+            for part in &parts {
+                assert!(part.iter().any(|(c, _)| c.starts_with("solid.")), "{label}: a part without a solid");
+            }
+        }
+    }
+
+    fn sketch_lines(part: &[(String, Value)]) -> Vec<Vec<[f64; 2]>> {
+        part.iter()
+            .filter(|(c, a)| c == "sketch.line" && a["closed"] == json!(true))
+            .map(|(_, a)| a["points"].as_array().unwrap().iter().map(|p| [p[0].as_f64().unwrap(), p[1].as_f64().unwrap()]).collect())
+            .collect()
+    }
+
+    /// Applies a placement matrix (row-major 3 × 4) to a point of a sketch on `plane`, and reads
+    /// the result back in that plane's sketch coordinates.
+    fn placed(plane: &str, m: &[f64], p: [f64; 2]) -> [f64; 2] {
+        let [u, v, _] = plane_axes(plane);
+        let local = [p[0] * u[0] + p[1] * v[0], p[0] * u[1] + p[1] * v[1], p[0] * u[2] + p[1] * v[2]];
+        let w: Vec<f64> = (0..3).map(|i| m[4 * i] * local[0] + m[4 * i + 1] * local[1] + m[4 * i + 2] * local[2] + m[4 * i + 3]).collect();
+        [w[0] * u[0] + w[1] * u[1] + w[2] * u[2], w[0] * v[0] + w[1] * v[1] + w[2] * v[2]]
+    }
+
+    fn close(a: &[[f64; 2]], b: &[[f64; 2]]) {
+        assert_eq!(a.len(), b.len());
+        for (p, q) in a.iter().zip(b) {
+            assert!((p[0] - q[0]).abs() < 1e-5 && (p[1] - q[1]).abs() < 1e-5, "{p:?} vs {q:?}");
+        }
+    }
+
+    #[test]
+    fn placed_parts_land_exactly_where_the_mesh_checks_put_them() {
+        for plane in ["XY", "XZ", "YZ"] {
+            // Planetary: each planet's outline, moved by its matrix, is the layout's planet.
+            let mut h = Fake::default();
+            build(&mut h, Kind::Planetary, &json!({"plane": plane})).unwrap();
+            let moves: Vec<Vec<f64>> = h.0.iter().filter(|(c, _)| c == "occurrence.move").map(|(_, a)| a["matrix"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect()).collect();
+            assert_eq!(moves.len(), 3, "{plane}: sun and ring stay put, three planets move");
+            let p = Planetary { sun_teeth: 12, planet_teeth: 18, planets: 3, module: 2.0, pressure_angle: 20.0, backlash: 0.0, flank_points: 8, rim: 6.0, mods: Mods::default() };
+            let (_, planets, _) = p.layout().unwrap();
+            let all = parts(&h);
+            for (i, (want, _)) in planets.iter().enumerate() {
+                let local = &sketch_lines(&all[i + 1])[0];
+                let got: Vec<[f64; 2]> = local.iter().map(|q| placed(plane, &moves[i], *q)).collect();
+                close(&got, want);
+            }
+            // Each move goes to the planet's own occurrence.
+            let occ: Vec<&Value> = h.0.iter().filter(|(c, _)| c == "occurrence.move").map(|(_, a)| &a["occurrence"]).collect();
+            assert_eq!(occ, [&json!(202), &json!(203), &json!(204)]);
+
+            // Rack: the pinion lands where pinion_in_mesh puts it.
+            let mut h = Fake::default();
+            build(&mut h, Kind::Rack, &json!({"plane": plane, "profile_shift": 0.3})).unwrap();
+            let m: Vec<f64> = h.0.iter().find(|(c, _)| c == "occurrence.move").map(|(_, a)| a["matrix"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect()).unwrap();
+            let r = Rack { teeth: 20, module: 2.0, pressure_angle: 20.0, backlash: 0.0, back: 5.0 };
+            let g = r.pinion_with(16, 8, Mods { shift: 0.3, ..Mods::default() });
+            let (want, _) = r.pinion_in_mesh(&g, 10).unwrap();
+            let local = &sketch_lines(&parts(&h)[1])[0];
+            close(&local.iter().map(|q| placed(plane, &m, *q)).collect::<Vec<_>>(), &want);
+
+            // Cycloidal: the mate lands where pair() puts it.
+            let mut h = Fake::default();
+            build(&mut h, Kind::Cycloidal, &json!({"plane": plane})).unwrap();
+            let m: Vec<f64> = h.0.iter().find(|(c, _)| c == "occurrence.move").map(|(_, a)| a["matrix"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect()).unwrap();
+            let cg = CycloidalGear { teeth: 60, mate_teeth: 10, module: 1.0, backlash: 0.0, flank_points: 12 };
+            let (_, (want, _)) = cg.pair().unwrap();
+            let local = &sketch_lines(&parts(&h)[1])[0];
+            close(&local.iter().map(|q| placed(plane, &m, *q)).collect::<Vec<_>>(), &want);
+
+            // Cycloidal drive: the disc is only moved, by the eccentricity along x.
+            let mut h = Fake::default();
+            build(&mut h, Kind::CycloidalDrive, &json!({"plane": plane})).unwrap();
+            let m: Vec<f64> = h.0.iter().find(|(c, _)| c == "occurrence.move").map(|(_, a)| a["matrix"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect()).unwrap();
+            assert_eq!(placed(plane, &m, [0.0, 0.0]), [1.5, 0.0]);
+            assert_eq!(placed(plane, &m, [1.0, 2.0]), [2.5, 2.0]);
+        }
+    }
+
+    #[test]
+    fn placement_matrices_are_rigid() {
+        for plane in ["XY", "XZ", "YZ"] {
+            for turn in [0.0, 0.3, -2.0, PI] {
+                let m = placement_matrix(plane, Placement { centre: [3.0, -4.0], turn });
+                // Rows of the 3 × 3 part are orthonormal, and the determinant is +1.
+                let r = |i: usize, j: usize| m[4 * i + j];
+                for i in 0..3 {
+                    for j in 0..3 {
+                        let dot: f64 = (0..3).map(|k| r(i, k) * r(j, k)).sum();
+                        assert!((dot - if i == j { 1.0 } else { 0.0 }).abs() < 1e-5, "{plane} {turn}");
+                    }
+                }
+                let det = r(0, 0) * (r(1, 1) * r(2, 2) - r(1, 2) * r(2, 1)) - r(0, 1) * (r(1, 0) * r(2, 2) - r(1, 2) * r(2, 0))
+                    + r(0, 2) * (r(1, 0) * r(2, 1) - r(1, 1) * r(2, 0));
+                assert!((det - 1.0).abs() < 1e-5);
+                // The plane's normal is the axis: it stays put.
+                let n = plane_axes(plane)[2];
+                for i in 0..3 {
+                    let v: f64 = (0..3).map(|k| r(i, k) * n[k]).sum();
+                    assert!((v - n[i]).abs() < 1e-5);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pitch_geometry_is_off_unless_asked_for() {
+        for (label, kind) in ALL {
+            let mut h = Fake::default();
+            build(&mut h, kind, &params_for(label, false)).unwrap();
+            assert!(h.0.iter().all(|(_, a)| a.get("construction").is_none()), "{label}");
+            assert!(h.0.iter().all(|(_, a)| !a["name"].as_str().is_some_and(|n| n.contains(" pitch "))), "{label}");
+        }
+    }
+
+    #[test]
+    fn pitch_geometry_is_a_construction_sketch_after_each_body() {
+        for (label, kind) in ALL {
+            let mut h = Fake::default();
+            let out = build(&mut h, kind, &params_for(label, true)).unwrap();
+            let parts = parts(&h);
+            let mut with_pitch = 0;
+            for part in &parts {
+                let Some(at) = part.iter().position(|(c, a)| c == "sketch.create" && a["name"].as_str().is_some_and(|n| n.ends_with(" pitch circle") || n.ends_with(" pitch line"))) else {
+                    continue;
+                };
+                with_pitch += 1;
+                // After every solid of the part, and holding exactly one construction curve.
+                let last_solid = part.iter().rposition(|(c, _)| c.starts_with("solid.")).unwrap();
+                assert!(at > last_solid, "{label}: pitch sketch before the body");
+                assert_eq!(part.len(), at + 3, "{label}: create, one curve, finish");
+                let (curve, args) = &part[at + 1];
+                assert_eq!(args["construction"], json!(true), "{label}");
+                assert_eq!(part[at + 2].0, "sketch.finish");
+                let name = part[at].1["name"].as_str().unwrap();
+                if curve == "sketch.circle.center" {
+                    assert!(name.ends_with(" pitch circle"));
+                    assert_eq!(args["center"], json!([0.0, 0.0]), "{label}: about the part's own origin");
+                } else {
+                    assert_eq!(curve, "sketch.line");
+                    assert!(name.ends_with(" pitch line"));
+                }
+            }
+            let expected = match kind {
+                Kind::Worm | Kind::CycloidalDrive => 0,
+                Kind::Rack | Kind::Cycloidal => 2,
+                Kind::Planetary => 5,
+                _ => 1,
+            };
+            assert_eq!(with_pitch, expected, "{label}: {out}");
+        }
+    }
+
+    #[test]
+    fn pitch_geometry_has_the_pitch_sizes() {
+        let radius_of = |kind: Kind, p: Value| -> Vec<f64> {
+            let mut h = Fake::default();
+            build(&mut h, kind, &p).unwrap();
+            h.0.iter().filter(|(c, a)| c == "sketch.circle.center" && a["construction"] == json!(true)).map(|(_, a)| a["radius"].as_f64().unwrap()).collect()
+        };
+        // Spur: m z / 2 = 20, on the top face.
+        assert_eq!(radius_of(Kind::Spur, json!({"pitch_geometry": true})), [20.0]);
+        // Helical: the transverse pitch radius.
+        let r = radius_of(Kind::Helical, json!({"pitch_geometry": true, "helix_angle": 30}))[0];
+        assert!((r - 20.0 / 30f64.to_radians().cos()).abs() < 1e-5);
+        // Planetary 12/18/48, m2: sun 12, planets 18, ring 48.
+        assert_eq!(radius_of(Kind::Planetary, json!({"pitch_geometry": true})), [12.0, 18.0, 18.0, 18.0, 48.0]);
+        // Bevel: the heel pitch circle, on the heel plane itself.
+        assert_eq!(radius_of(Kind::Bevel, json!({"pitch_geometry": true, "teeth": 20})), [20.0]);
+        let mut h = Fake::default();
+        build(&mut h, Kind::Bevel, &json!({"pitch_geometry": true})).unwrap();
+        let sk = h.0.iter().find(|(_, a)| a["name"].as_str().is_some_and(|n| n.ends_with(" pitch circle"))).unwrap();
+        assert!(sk.1.get("offset").is_none(), "bevel: at the heel");
+        let mut h = Fake::default();
+        build(&mut h, Kind::Spur, &json!({"pitch_geometry": true, "thickness": 12})).unwrap();
+        let sk = h.0.iter().find(|(_, a)| a["name"].as_str().is_some_and(|n| n.ends_with(" pitch circle"))).unwrap();
+        assert_eq!(sk.1["offset"], json!(12.0), "spur: on the top face");
+        // Rack: the pitch line runs the whole rack on y = 0; the pinion's circle is m z / 2 = 16.
+        let mut h = Fake::default();
+        build(&mut h, Kind::Rack, &json!({"pitch_geometry": true, "teeth": 10})).unwrap();
+        let line = h.0.iter().find(|(c, a)| c == "sketch.line" && a["construction"] == json!(true)).unwrap();
+        assert_eq!(line.1["points"], json!([[0.0, 0.0], [round(10.0 * 2.0 * PI), 0.0]]));
+        assert_eq!(radius_of(Kind::Rack, json!({"pitch_geometry": true})), [16.0]);
+        // Not a boolean: refused before anything is built.
+        let mut h = Fake::default();
+        assert!(matches!(build(&mut h, Kind::Spur, &json!({"pitch_geometry": "yes"})), Err(Failure::Input("pitch_geometry", _))));
+        assert!(h.0.is_empty());
+    }
+
+    #[test]
+    fn every_command_sent_is_allowed_by_the_manifest() {
+        let m: Value = serde_json::from_str(include_str!("../package/plugin.json")).unwrap();
+        let allowed: Vec<&str> = m["runtime"]["commands"].as_array().unwrap().iter().map(|c| c.as_str().unwrap()).collect();
+        for (label, kind) in ALL {
+            let mut h = Fake::default();
+            build(&mut h, kind, &params_for(label, true)).unwrap();
+            for (c, _) in &h.0 {
+                assert!(allowed.contains(&c.as_str()), "{label}: {c} is not in the manifest's commands");
+            }
+        }
+        // And every entry the code knows is declared, with pitch_geometry where it draws one.
+        for e in m["runtime"]["entries"].as_array().unwrap() {
+            let name = e["name"].as_str().unwrap();
+            let kind = Kind::from_entry(name).unwrap_or_else(|| panic!("{name} has no code"));
+            let has = e["input_schema"]["properties"].get("pitch_geometry").is_some();
+            assert_eq!(has, !matches!(kind, Kind::Worm | Kind::CycloidalDrive), "{name}");
+        }
     }
 }
 

@@ -14,10 +14,10 @@ commands:
 | `worm` | The worm's section square to its axis, swept with one turn per lead; long worms in joined sections |
 | `worm-wheel` | A helical gear that meshes with a `worm` |
 | `internal` | A ring with teeth on the inside: an outer circle and the toothed inner outline, extruded |
-| `planetary` | A sun, its planets and a ring, each extruded as its own body, all placed in mesh |
+| `planetary` | A sun, its planets and a ring, each in its own component, all placed in mesh |
 | `rack` | A straight rack, extruded, plus (optionally) a spur pinion extruded in mesh with it |
 | `cycloidal` | A gear with cycloidal (clock-style) teeth, and optionally its mate, extruded in mesh |
-| `cycloidal-drive` | A cycloidal reducer's lobed disc and its pin housing, each extruded as its own body |
+| `cycloidal-drive` | A cycloidal reducer's lobed disc and its pin housing, each in its own component |
 | `hypoid` | One member of a hypoid pair: the heel profile swept towards the apex while it shrinks and twists (an approximation, see below) |
 
 The result is ordinary editable sketches, extrudes and sweeps, so you can modify it later. The
@@ -32,12 +32,12 @@ with its default inputs) crashes the app without an error message; the same pack
 0.43.0. The plugin interface (`craft:plugin@0.1.0`) is the same in both versions, so 0.42.0 also
 installs the plugin and shows its forms; it only fails on Run.
 
-Download `gears-0.10.0.zip` from the
+Download `gears-0.11.0.zip` from the
 [latest release](https://github.com/bbonsen/solidcraftGearsPlugin/releases/latest). In SolidCraft
 (desktop), open **Preferences > Plugins > Install plugin…** and pick it. It asks for no permissions. You can also install it from a script:
 
 ```json
-[{"command":"plugin.install","params":{"path":"gears-0.10.0.zip"}}]
+[{"command":"plugin.install","params":{"path":"gears-0.11.0.zip"}}]
 ```
 
 To upgrade an earlier version by script, add `"replace": true`. In Preferences, remove the old version first if installing over it is refused.
@@ -98,6 +98,35 @@ no fixed size, artwork centred inside 5…59, 2.55-unit lines with round caps an
 
 The plugin returns the pitch, tip, root and base diameters. Two gears with the same module
 and pressure angle mesh when their centres are **(z1 + z2) × module / 2** apart.
+
+## Components and pitch geometry
+
+**Every gear is a component of its own**, so it can be moved, turned and hidden on its own and
+joined to other parts. Each run:
+
+1. creates a component named like the gear (`Spur gear z20 m2`, `Planet 2 z12/18/48 m2`) inside
+   the component that is active, **not grounded**, so it can be dragged and turned;
+2. builds the gear in it, centred on the component's origin with tooth 0 on +x;
+3. makes the component that was active before active again;
+4. moves the gear's placement into mesh when it does not sit on the origin: the rack's pinion,
+   the planets, the cycloidal mate and the cycloidal drive's disc.
+
+So a planet's component turns about the planet's own axis, and a pinion moved along its rack
+keeps its teeth where they belong. Entries that build several gears make one component per gear:
+rack and pinion 2, planetary 2 + planets, cycloidal pair 2, cycloidal drive 2 (disc and housing).
+
+**Pitch geometry** is optional: tick **Pitch circle** (`"pitch_geometry": true`) and each gear's
+component also gets a sketch of construction geometry, made after the body so it is never part of
+a profile:
+
+| Entry | Sketch | Where |
+|---|---|---|
+| spur, helical, herringbone, internal, planetary (every gear), worm wheel, cycloidal (both gears) | `<name> pitch circle`: the pitch circle (transverse, for helical gears) | On the top face (sketch plane + face width) |
+| rack | `<name> pitch line`: y = 0 along the whole rack | On the top face |
+| rack's pinion | `<name> pitch circle`: its reference pitch circle (with a profile shift, x × module off the pitch line) | On the top face |
+| bevel, hypoid | `<name> pitch circle`: the pitch circle at the heel, where the module is given | On the heel plane |
+
+The worm and the cycloidal drive draw none.
 
 ## Tooth modifications
 
@@ -250,9 +279,9 @@ innermost part is radial rather than involute; the reply warns.
 
 `backlash`, `plane` and `flank_points` work as for `spur`.
 
-The ring has sun + 2 × planet teeth. Every part is its own body, centred on the sketch origin
-(sun and ring) or on the carrier circle (planets, the first on +x). Each planet is turned so it
-meshes with both the sun and the ring.
+The ring has sun + 2 × planet teeth. Every gear is a component of its own (see
+[Components](#components-and-pitch-geometry)): the sun and ring sit on the origin, the planets on
+the carrier circle (the first on +x), each turned so it meshes with both the sun and the ring.
 
 Planets can only be spaced evenly when (sun teeth + ring teeth) divides by the number of planets,
 and neighbouring planets must not touch; the entry refuses a set that breaks either rule and says
@@ -334,7 +363,8 @@ The rack's teeth have straight flanks at the pressure angle, so its outline is e
 sketch plane, the rack runs along +x from x = 0 and its pitch line is y = 0. The tips are at
 y = module and the roots at y = −1.25 × module. The pinion is placed over the middle rack tooth,
 with its pitch circle touching the pitch line, and turned so one of its tooth gaps straddles that
-tooth. Each part is its own body. One pinion turn moves the rack π × module × pinion teeth.
+tooth. The rack and the pinion are components of their own. One pinion turn moves the rack
+π × module × pinion teeth.
 Any spur gear from the `spur` entry with the same module and pressure angle meshes with the rack.
 
 ## Hypoid gears (entry `hypoid`, an approximation)
@@ -395,7 +425,7 @@ would differ near the root.
 ```bash
 rustup target add wasm32-unknown-unknown
 cargo install wasm-tools
-./build.sh          # tests, builds the component, writes gears-0.10.0.zip
+./build.sh          # tests, builds the component, writes gears-0.11.0.zip
 ```
 
 `host-check/` runs the packaged component inside SolidCraft's real runtime crate
@@ -425,9 +455,11 @@ MIT OR Apache-2.0).
 
 ## Status
 
-`spur` has been run in SolidCraft 0.43.0. Every entry has been run in SolidCraft's plugin
+`spur` 0.10.0 has been run in SolidCraft 0.43.0. Every entry has been run in SolidCraft's plugin
 runtime with a host that records each command call, but the others have not yet been tried in
-the SolidCraft app itself. A crowned spur's loft through 7 sections of
+the SolidCraft app itself. That includes the components, their placement with `occurrence.move`
+and the pitch sketches added in 0.11.0. The plugin is built for `craft:plugin@0.1.0`, which
+SolidCraft 0.43.0 runs and 0.49.1 still serves unchanged. A crowned spur's loft through 7 sections of
 hundreds of segments each is also untested in the app. Sweeping a profile with hundreds of segments,
 with a twist or a scale, is the heaviest step. If it is slow or fails, lower `flank_points`.
 The joins between worm sections and between herringbone halves meet face to face, which is the
