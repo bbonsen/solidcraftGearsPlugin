@@ -77,8 +77,20 @@ From a script, run the `gear` entry with a `type` (default `spur`):
 
 `tools/make_manifest.py` writes `package/plugin.json`: edit the field list there.
 
-SolidCraft does not take plugin icons yet: the Gear button shows its generic plugin icon.
-`icons/` holds an icon for each type, ready for when it does (`spur.svg` suits the Gear button):
+**The Gear command's icon** (ribbon button, menu rows and dialog header) is
+`icons/gear-command.svg`, shipped in the package as `icons/gear.svg` and named by
+`x-solidcraft-icon` at the top of the entry's `input_schema`:
+
+![The Gear icon at 96, 48, 32, 24 and 16 px in the light and dark themes](icons/gear-command-preview.png)
+
+It is drawn as SolidCraft's own modelling icons are: an isometric gear with the style guide's
+projection, made from the plugin's own 8-tooth spur profile (`tools/make_plugin_icon.py`), with ink
+outlines 2.55 wide and only icon palette roles (top face `active-1`, sides `active-2`, outlines
+`ink`), so it follows the light and dark themes, the accent colour and the colour-vision settings.
+It passes SolidCraft's plugin icon check (`solidcraft_icon_svg::parse`, as `plugin.check` runs it)
+and the built-in icons' `lint_icons.py`.
+
+`icons/` also holds a flat, single-colour icon for each type:
 
 ![The twelve type icons at 96 px and at 24 px in light and dark themes](icons/contact-sheet.png)
 

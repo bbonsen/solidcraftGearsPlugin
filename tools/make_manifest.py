@@ -7,7 +7,7 @@ Run from the repository root: python3 tools/make_manifest.py
 import json
 import pathlib
 
-VERSION = "0.12.1"
+VERSION = "0.12.2"
 
 TYPES = [
     ("spur", "Spur gear"),
@@ -178,6 +178,9 @@ manifest = {
             "slots": [{"kind": "menu", "name": "Gear"}, {"kind": "ribbon", "name": "Gear"}],
             "input_schema": {
                 "type": "object",
+                # The command's icon: ribbon button, menu rows and dialog header (SolidCraft 0.46+).
+                # build.sh ships icons/gear-command.svg at this path.
+                "x-solidcraft-icon": "icons/gear.svg",
                 "x-solidcraft-field-order": "declared",
                 "required": ["type"],
                 "properties": props,

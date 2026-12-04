@@ -1,7 +1,7 @@
 {
  "id": "gears",
  "name": "Gears",
- "version": "0.12.1",
+ "version": "0.12.2",
  "description": "Spur, helical, herringbone, internal, planetary, rack, bevel, hypoid, worm and cycloidal gears from one Gear command.",
  "capabilities": [
   "commands@0.1"
@@ -41,6 +41,7 @@
     ],
     "input_schema": {
      "type": "object",
+     "x-solidcraft-icon": "icons/gear.svg",
      "x-solidcraft-field-order": "declared",
      "required": [
       "type"

@@ -2120,5 +2120,29 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn the_gear_command_names_an_icon_the_package_ships_in_palette_roles() {
+        let m: Value = serde_json::from_str(include_str!("../package/plugin.json")).unwrap();
+        let icon = m["runtime"]["entries"][0]["input_schema"]["x-solidcraft-icon"].as_str().unwrap();
+        assert_eq!(icon, "icons/gear.svg");
+        // build.sh puts the generated icon at that path in the zip.
+        assert!(include_str!("../build.sh").contains("\"icons/gear-command.svg\", \"gears-") && include_str!("../build.sh").contains("/icons/gear.svg\")"));
+        let svg = include_str!("../icons/gear-command.svg");
+        assert!(svg.contains("viewBox=\"0 0 64 64\"") && !svg.contains(" width=") && !svg.contains(" height="));
+        // Only palette roles (ink, active-1, active-2), so it follows themes and accents.
+        for colour in svg.split('"').filter(|v| v.starts_with('#')) {
+            assert!(["#34465b", "#b9ddf8", "#328bd3"].contains(&colour), "{colour} is not a role chosen for the icon");
+        }
+        for part in svg.split("<path").skip(1) {
+            let tag = part.split('>').next().unwrap();
+            if tag.contains("stroke=") {
+                assert!(tag.contains("stroke-width=\"2.55\"") && tag.contains("stroke-linejoin=\"round\"") && tag.contains("stroke-linecap=\"round\""));
+            }
+            let d = tag.split("d=\"").nth(1).unwrap().split('"').next().unwrap();
+            assert!(d.chars().all(|c| "MLCQAZ0123456789 .-".contains(c)), "path data may use only absolute M L C Q A Z");
+        }
+        assert!(svg.len() < 64 * 1024);
+    }
 }
 
