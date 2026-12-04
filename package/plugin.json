@@ -1,7 +1,7 @@
 {
  "id": "gears",
  "name": "Gears",
- "version": "0.12.0",
+ "version": "0.12.1",
  "description": "Spur, helical, herringbone, internal, planetary, rack, bevel, hypoid, worm and cycloidal gears from one Gear command.",
  "capabilities": [
   "commands@0.1"
@@ -137,6 +137,19 @@
           "eq": "worm-wheel"
          },
          "value": 30
+        },
+        {
+         "when": {
+          "field": "type",
+          "in": [
+           "spur",
+           "helical",
+           "herringbone",
+           "rack",
+           "bevel"
+          ]
+         },
+         "value": 20
         }
        ]
       },
@@ -169,6 +182,24 @@
           "eq": "cycloidal"
          },
          "value": 1
+        },
+        {
+         "when": {
+          "field": "type",
+          "in": [
+           "spur",
+           "helical",
+           "herringbone",
+           "internal",
+           "planetary",
+           "rack",
+           "bevel",
+           "hypoid",
+           "worm",
+           "worm-wheel"
+          ]
+         },
+         "value": 2
         }
        ]
       },
@@ -234,6 +265,20 @@
           "eq": "cycloidal-drive"
          },
          "value": 8
+        },
+        {
+         "when": {
+          "field": "type",
+          "in": [
+           "spur",
+           "helical",
+           "internal",
+           "planetary",
+           "rack",
+           "worm-wheel"
+          ]
+         },
+         "value": 10
         }
        ]
       },
@@ -282,6 +327,18 @@
           "eq": "hypoid"
          },
          "value": "left"
+        },
+        {
+         "when": {
+          "field": "type",
+          "in": [
+           "helical",
+           "herringbone",
+           "worm",
+           "worm-wheel"
+          ]
+         },
+         "value": "right"
         }
        ],
        "description": "For a hypoid pair: the pinion's hand (the ring gear takes the other)."
@@ -343,6 +400,13 @@
           "eq": "cycloidal"
          },
          "value": 10
+        },
+        {
+         "when": {
+          "field": "type",
+          "eq": "bevel"
+         },
+         "value": 20
         }
        ]
       },
@@ -374,6 +438,13 @@
           "eq": "hypoid"
          },
          "value": 11
+        },
+        {
+         "when": {
+          "field": "type",
+          "eq": "rack"
+         },
+         "value": 16
         }
        ],
        "description": "Rack: the pinion built with it (0 = rack only). Internal: a pinion to check the fit (0 = skip). Hypoid: the pinion."
@@ -817,6 +888,24 @@
           "eq": "cycloidal"
          },
          "value": 12
+        },
+        {
+         "when": {
+          "field": "type",
+          "in": [
+           "spur",
+           "helical",
+           "herringbone",
+           "internal",
+           "planetary",
+           "rack",
+           "bevel",
+           "hypoid",
+           "worm",
+           "worm-wheel"
+          ]
+         },
+         "value": 8
         }
        ]
       }

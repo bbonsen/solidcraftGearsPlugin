@@ -7,7 +7,7 @@ Run from the repository root: python3 tools/make_manifest.py
 import json
 import pathlib
 
-VERSION = "0.12.0"
+VERSION = "0.12.1"
 
 TYPES = [
     ("spur", "Spur gear"),
@@ -132,14 +132,29 @@ props = {
     "flank_points": integer("Points per flank", but("cycloidal-drive"), 8, minimum=2, maximum=40),
 }
 
-# Defaults that differ by type (the plugin's own defaults when a field is left out).
-props["teeth"]["x-solidcraft-defaults"] = defaults((60, "internal", "cycloidal"), (30, "worm-wheel"))
-props["module"]["x-solidcraft-defaults"] = defaults((1, "cycloidal"))
-props["thickness"]["x-solidcraft-defaults"] = defaults((20, "herringbone"), (6, "cycloidal"), (8, "cycloidal-drive"))
-props["hand"]["x-solidcraft-defaults"] = defaults(("left", "hypoid"))
-props["mate_teeth"]["x-solidcraft-defaults"] = defaults((10, "cycloidal"))
-props["pinion_teeth"]["x-solidcraft-defaults"] = defaults((0, "internal"), (11, "hypoid"))
-props["flank_points"]["x-solidcraft-defaults"] = defaults((12, "cycloidal"))
+# Defaults that differ by type (the plugin's own defaults when a field is left out). Every type
+# that shows the field gets a rule: SolidCraft keeps the previous type's conditional value when no
+# rule matches, so a field would otherwise carry, say, herringbone's face width into a planetary set.
+def by_type(key, special, base):
+    shown = [t for t in ALL if holds(props[key]["x-solidcraft-visible-when"], t)]
+    rules = [(value, *[t for t in types if t in shown]) for value, *types in special]
+    rest = [t for t in shown if not any(t in r[1:] for r in special)]
+    if rest:
+        rules.append((base, *rest))
+    props[key]["x-solidcraft-defaults"] = defaults(*[r for r in rules if len(r) > 1])
+
+
+def holds(cond, t):
+    return cond.get("eq") == t or t in cond.get("in", [])
+
+
+by_type("teeth", [(60, "internal", "cycloidal"), (30, "worm-wheel")], 20)
+by_type("module", [(1, "cycloidal")], 2)
+by_type("thickness", [(20, "herringbone"), (6, "cycloidal"), (8, "cycloidal-drive")], 10)
+by_type("hand", [("left", "hypoid")], "right")
+by_type("mate_teeth", [(10, "cycloidal")], 20)
+by_type("pinion_teeth", [(0, "internal"), (11, "hypoid")], 16)
+by_type("flank_points", [(12, "cycloidal")], 8)
 props["hand"]["description"] = "For a hypoid pair: the pinion's hand (the ring gear takes the other)."
 props["pinion_teeth"]["description"] = "Rack: the pinion built with it (0 = rack only). Internal: a pinion to check the fit (0 = skip). Hypoid: the pinion."
 props["pitch_geometry"]["description"] = "Adds each gear's pitch circle (a rack's pitch line) as construction geometry."

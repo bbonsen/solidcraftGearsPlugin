@@ -178,7 +178,9 @@ fn placement_matrix(plane: &str, place: Placement) -> Vec<f64> {
     for i in 0..3 {
         for j in 0..3 {
             // R = cos·(u uᵀ + v vᵀ) + sin·(v uᵀ − u vᵀ) + n nᵀ turns u towards v.
-            m.push(round(cos * (u[i] * u[j] + v[i] * v[j]) + sin * (v[i] * u[j] - u[i] * v[j]) + n[i] * n[j]));
+            // Full precision: SolidCraft checks |RᵀR − I| against 1e-9, and rounding to the
+            // micrometre (as for sketch coordinates) leaves ~1e-7.
+            m.push(cos * (u[i] * u[j] + v[i] * v[j]) + sin * (v[i] * u[j] - u[i] * v[j]) + n[i] * n[j] + 0.0);
         }
         m.push(round(place.centre[0] * u[i] + place.centre[1] * v[i]));
     }
@@ -1746,6 +1748,30 @@ mod tests {
     }
 
     #[test]
+    fn every_sent_matrix_passes_solidcrafts_rigidity_check() {
+        for (label, kind) in ALL {
+            for plane in ["XY", "XZ", "YZ"] {
+                let mut p = params_for(label, false);
+                p["plane"] = json!(plane);
+                let mut h = Fake::default();
+                build(&mut h, kind, &p).unwrap();
+                for (_, a) in h.0.iter().filter(|(c, _)| c == "occurrence.move") {
+                    let m: Vec<f64> = a["matrix"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+                    // As sent, through JSON: |RᵀR − I| below SolidCraft's 1e-9.
+                    let mut worst: f64 = 0.0;
+                    for i in 0..3 {
+                        for j in 0..3 {
+                            let dot: f64 = (0..3).map(|k| m[4 * k + i] * m[4 * k + j]).sum();
+                            worst = worst.max((dot - if i == j { 1.0 } else { 0.0 }).abs());
+                        }
+                    }
+                    assert!(worst < 1e-12, "{label} {plane}: {worst}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn placement_matrices_are_rigid() {
         for plane in ["XY", "XZ", "YZ"] {
             for turn in [0.0, 0.3, -2.0, PI] {
@@ -1755,12 +1781,13 @@ mod tests {
                 for i in 0..3 {
                     for j in 0..3 {
                         let dot: f64 = (0..3).map(|k| r(i, k) * r(j, k)).sum();
-                        assert!((dot - if i == j { 1.0 } else { 0.0 }).abs() < 1e-5, "{plane} {turn}");
+                        // SolidCraft's occurrence.move refuses |RᵀR − I| above 1e-9.
+                        assert!((dot - if i == j { 1.0 } else { 0.0 }).abs() < 1e-12, "{plane} {turn}: {dot}");
                     }
                 }
                 let det = r(0, 0) * (r(1, 1) * r(2, 2) - r(1, 2) * r(2, 1)) - r(0, 1) * (r(1, 0) * r(2, 2) - r(1, 2) * r(2, 0))
                     + r(0, 2) * (r(1, 0) * r(2, 1) - r(1, 1) * r(2, 0));
-                assert!((det - 1.0).abs() < 1e-5);
+                assert!((det - 1.0).abs() < 1e-12);
                 // The plane's normal is the axis: it stays put.
                 let n = plane_axes(plane)[2];
                 for i in 0..3 {
