@@ -193,6 +193,49 @@ struct Part {
     occurrence: Value,
 }
 
+/// The names already used in the design: features (sketches included) and bodies, lowercased.
+/// Read once per run, before anything is built.
+fn taken_names(host: &mut dyn Host) -> Result<Vec<String>, Failure> {
+    let doc = host.run("document.inspect", json!({"measure": false, "timeline": "summary", "bodies": "names"}))?;
+    let mut names = Vec::new();
+    for key in ["timeline", "sketches", "bodies"] {
+        for item in doc.get(key).and_then(Value::as_array).into_iter().flatten() {
+            if let Some(n) = item.as_str().or_else(|| item.get("name").and_then(Value::as_str)) {
+                names.push(n.trim().to_lowercase());
+            }
+        }
+    }
+    Ok(names)
+}
+
+/// The suffix that makes every one of `bases` free: "" when they are, else the first of " (2)",
+/// " (3)" ... A name counts as used when anything is called it or `<name> …` (a part's own
+/// sketches, such as `<name> axis` or `<name> pitch circle`). Compared ignoring case, as
+/// SolidCraft compares sketch names.
+fn free_suffix(taken: &[String], bases: &[&str]) -> String {
+    let used = |name: &str| {
+        let n = name.to_lowercase();
+        let prefix = format!("{n} ");
+        taken.iter().any(|t| *t == n || t.starts_with(&prefix))
+    };
+    let mut k = 1u32;
+    loop {
+        let suffix = if k == 1 { String::new() } else { format!(" ({k})") };
+        if bases.iter().all(|b| !used(&format!("{b}{suffix}"))) || k >= 9999 {
+            return suffix;
+        }
+        k += 1;
+    }
+}
+
+/// `names` made unique in the design, all with the same suffix.
+fn unique_names(host: &mut dyn Host, names: &[String]) -> Result<Vec<String>, Failure> {
+    let taken = taken_names(host)?;
+    let bases: Vec<&str> = names.iter().map(String::as_str).collect();
+    let suffix = free_suffix(&taken, &bases);
+    Ok(names.iter().map(|n| format!("{n}{suffix}")).collect())
+}
+
 /// Construction geometry for a part's pitch.
 enum Pitch {
     None,
@@ -428,6 +471,7 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
                 Kind::Helical => format!("Helical gear z{} m{} {}{}", g.teeth, g.module, if right { "RH" } else { "LH" }, g.helix_angle),
                 _ => format!("Worm wheel z{} m{} {}", g.teeth, round(g.transverse_module()), if right { "RH" } else { "LH" }),
             };
+            let name = unique_names(host, &[name])?.remove(0);
             host.progress(0.1, "sketching profile");
             let part = begin_part(host, &name)?;
             sketch_profile(host, c.plane, 0.0, &name, &pts, c.bore)?;
@@ -484,6 +528,7 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
             let pts = g.profile().map_err(profile_err)?;
             check_bore(c.bore, g.circles().root)?;
             let name = format!("Herringbone gear z{} m{} {}deg", g.teeth, g.module, g.helix_angle);
+            let name = unique_names(host, &[name])?.remove(0);
             let half = thickness / 2.0;
             // Both halves start from the same profile at mid-width and sweep outwards. Equal
             // twists about their own directions of travel would make one helix; opposite twists
@@ -526,6 +571,8 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
             };
             let name = format!("Bevel gear z{}:{} m{}", b.teeth, b.mate_teeth, b.module);
             b.profile().map_err(profile_err)?;
+            check_bevel_bore(&c, &b)?;
+            let name = unique_names(host, &[name])?.remove(0);
             let part = begin_part(host, &name)?;
             let pts = cone_gear(host, &c, &b, &name, 0.0)?;
             // The pitch circle at the heel, where the module is given.
@@ -578,7 +625,12 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
             } else {
                 None
             };
-            let name = format!("Rack m{} x{}", r.module, r.teeth);
+            let mut names = vec![format!("Rack m{} x{}", r.module, r.teeth)];
+            if let Some((g, ..)) = &pinion {
+                names.push(format!("Pinion z{} m{}", g.teeth, g.module));
+            }
+            let names = unique_names(host, &names)?;
+            let name = names[0].clone();
             host.progress(0.1, "sketching rack");
             let part = begin_part(host, &name)?;
             sketch_profile(host, c.plane, 0.0, &name, &rack_pts, 0.0)?;
@@ -596,7 +648,7 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
                 "rack_points": rack_pts.len(),
             });
             if let Some((g, pts, place, bore)) = pinion {
-                let pname = format!("Pinion z{} m{}", g.teeth, g.module);
+                let pname = names[1].clone();
                 let centre = place.centre;
                 host.progress(0.5, "sketching pinion");
                 let part = begin_part(host, &pname)?;
@@ -654,6 +706,8 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
                 if right { "RH" } else { "LH" }
             );
             m.bevel.profile().map_err(profile_err)?;
+            check_bevel_bore(&c, &m.bevel)?;
+            let name = unique_names(host, &[name])?.remove(0);
             let part = begin_part(host, &name)?;
             let pts = cone_gear(host, &c, &m.bevel, &name, twist)?;
             end_part(host, &c, part, &name, Pitch::Circle(m.bevel.pitch_radius()), 0.0, Placement::ORIGIN)?;
@@ -702,7 +756,7 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
             let pinion_teeth = int(params, "pinion_teeth", 0)?;
             let pts = g.profile(0.0).map_err(profile_err)?;
             let gc = g.circles();
-            let name = format!("Internal gear z{} m{}", g.teeth, g.module);
+            let name = unique_names(host, &[format!("Internal gear z{} m{}", g.teeth, g.module)])?.remove(0);
             host.progress(0.1, "sketching ring");
             let part = begin_part(host, &name)?;
             // The outer circle and the toothed inner outline: the region between them is the ring.
@@ -766,6 +820,9 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
 
             let z = p.ring_teeth();
             let tag = format!("z{}/{}/{} m{}", p.sun_teeth, p.planet_teeth, z, module);
+            let mut names = vec![format!("Sun {tag}"), format!("Ring {tag}")];
+            names.extend((1..=placements.len()).map(|i| format!("Planet {i} {tag}")));
+            let names = unique_names(host, &names)?;
             let mut bodies = Vec::new();
             // Each gear: a component of its own, built about its origin, then placed.
             let mut gear = |host: &mut dyn Host, name: &str, pts: &[[f64; 2]], bore: f64, pitch: Pitch, place: Placement| -> Result<(), Failure> {
@@ -777,16 +834,16 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
                 Ok(())
             };
             host.progress(0.05, "sun");
-            gear(host, &format!("Sun {tag}"), &sun, sun_bore, Pitch::Circle(sun_r), Placement::ORIGIN)?;
+            gear(host, &names[0], &sun, sun_bore, Pitch::Circle(sun_r), Placement::ORIGIN)?;
             let mut centres = Vec::new();
             for (i, place) in placements.iter().enumerate() {
                 host.progress(0.1 + 0.6 * i as f32 / placements.len() as f32, "planets");
-                gear(host, &format!("Planet {} {tag}", i + 1), &planet, planet_bore, Pitch::Circle(planet_r), *place)?;
+                gear(host, &names[2 + i], &planet, planet_bore, Pitch::Circle(planet_r), *place)?;
                 centres.push(json!([round(place.centre[0]), round(place.centre[1])]));
             }
             host.progress(0.8, "ring");
             // The ring keeps its turn in its outline: it sits on the origin, so it turns about its own axis.
-            gear(host, &format!("Ring {tag}"), &ring, 2.0 * p.ring().outer_radius(), Pitch::Circle(p.ring().circles().pitch), Placement::ORIGIN)?;
+            gear(host, &names[1], &ring, 2.0 * p.ring().outer_radius(), Pitch::Circle(p.ring().circles().pitch), Placement::ORIGIN)?;
             host.progress(1.0, "done");
             let limit = 2.0 / p.pressure_angle.to_radians().sin().powi(2);
             let warnings: Vec<String> = [p.sun_teeth, p.planet_teeth]
@@ -835,6 +892,8 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
             let name = format!("Cycloidal gear z{} m{}", g.teeth, g.module);
             let mate_name = format!("Cycloidal gear z{} m{}", g.mate_teeth, g.module);
             let mate_name = if mate_name == name { format!("{mate_name} mate") } else { mate_name };
+            let names = unique_names(host, &[name, mate_name])?;
+            let (name, mate_name) = (names[0].clone(), names[1].clone());
             host.progress(0.1, "gear");
             let part = begin_part(host, &name)?;
             sketch_profile(host, c.plane, 0.0, &name, &gear_pts, c.bore)?;
@@ -908,8 +967,8 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
                 }
             }
             let tag = format!("{} pins", d.pins);
-            let disc_name = format!("Cycloid disc {tag}");
-            let housing_name = format!("Pin housing {tag}");
+            let names = unique_names(host, &[format!("Cycloid disc {tag}"), format!("Pin housing {tag}")])?;
+            let (disc_name, housing_name) = (names[0].clone(), names[1].clone());
             host.progress(0.1, "disc");
             // The disc is built about its own centre, then placed on the eccentric at (e, 0).
             let disc_pts = disc.clone();
@@ -977,6 +1036,9 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
             let seg = len / sections as f64;
             let seg_twist = sign * 2.0 * PI * seg / lead;
             let name = format!("Worm m{} x{} {}", w.module, w.starts, if right { "RH" } else { "LH" });
+            // The first section's profile must work before anything is built.
+            w.section(0.0).map_err(profile_err)?;
+            let name = unique_names(host, &[name])?.remove(0);
             let axis = format!("{name} axis");
             let segments: Vec<(String, f64, f64)> =
                 (0..sections).map(|k| (format!("s{k}"), seg * k as f64, seg * (k + 1) as f64)).collect();
@@ -1025,11 +1087,15 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
 /// A cone gear: the heel profile swept towards the apex while it shrinks (and turns by
 /// `twist_deg`, for spiral teeth); then the bore, cut through this body only. Returns the
 /// profile's point count.
+/// A cone gear's bore must clear the toe's root too.
+fn check_bevel_bore(c: &Common, b: &BevelGear) -> Result<(), Failure> {
+    let root = b.pitch_radius() - 1.25 * b.module * b.pitch_angle().cos();
+    check_bore(c.bore, root * b.toe_scale())
+}
+
 fn cone_gear(host: &mut dyn Host, c: &Common, b: &BevelGear, name: &str, twist_deg: f64) -> Result<usize, Failure> {
     let pts = b.profile().map_err(profile_err)?;
-    let root = b.pitch_radius() - 1.25 * b.module * b.pitch_angle().cos();
-    // The bore must clear the toe's root too.
-    check_bore(c.bore, root * b.toe_scale())?;
+    check_bevel_bore(c, b)?;
     let axis = format!("{name} axis");
     let len = b.axial_length();
     host.progress(0.1, "sketching heel profile");
@@ -1208,7 +1274,7 @@ mod tests {
 
     /// Leaves only the geometry commands: what the older tests check.
     fn strip(h: &mut Fake) {
-        h.0.retain(|(c, _)| !c.starts_with("component.") && c != "occurrence.move");
+        h.0.retain(|(c, _)| !c.starts_with("component.") && c != "occurrence.move" && c != "document.inspect");
     }
 
     fn names(h: &Fake) -> Vec<&str> {
@@ -1543,6 +1609,7 @@ mod tests {
                 }
                 "component.activate" => parts.push(open.take().expect("activate without a part")),
                 "occurrence.move" => assert!(open.is_none(), "a part is moved only after its component is closed"),
+                "document.inspect" => assert!(open.is_none() && parts.is_empty(), "names are read before anything is built"),
                 _ => open.as_mut().unwrap_or_else(|| panic!("{c} sent outside any part's component")).push((c.clone(), a.clone())),
             }
         }
@@ -1780,6 +1847,83 @@ mod tests {
             let has = e["input_schema"]["properties"].get("pitch_geometry").is_some();
             assert_eq!(has, !matches!(kind, Kind::Worm | Kind::CycloidalDrive), "{name}");
         }
+    }
+
+    /// A design that already holds things: `document.inspect` reports `doc`.
+    struct Busy(Fake, Value);
+    impl Host for Busy {
+        fn run(&mut self, command: &str, args: Value) -> Result<Value, Failure> {
+            let reply = self.0.run(command, args)?;
+            Ok(if command == "document.inspect" { self.1.clone() } else { reply })
+        }
+        fn progress(&mut self, _: f32, _: &str) {}
+        fn cancelled(&mut self) -> bool {
+            false
+        }
+    }
+
+    /// Every name the run gave anything: components, sketches and bodies.
+    fn given_names(h: &Fake) -> Vec<String> {
+        h.0.iter()
+            .flat_map(|(c, a)| match c.as_str() {
+                "component.create" | "sketch.create" => a["name"].as_str().map(str::to_owned),
+                c if c.starts_with("solid.") => a["body_name"].as_str().map(str::to_owned),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_second_gear_of_the_same_kind_gets_free_names() {
+        // The design already has the gear from an earlier run (as the live preview sees it).
+        let doc = json!({
+            "timeline": [{"id": 1, "name": "Spur gear z20 m2", "type": "sketch"}, {"id": 2, "name": "Extrude1", "type": "extrude"}],
+            "sketches": [{"id": 1, "name": "Spur gear z20 m2"}],
+            "bodies": ["Spur gear z20 m2"],
+        });
+        let mut h = Busy(Fake::default(), doc);
+        let out = build(&mut h, Kind::Spur, &json!({"pitch_geometry": true})).unwrap();
+        let names = given_names(&h.0);
+        assert!(!names.is_empty());
+        for n in &names {
+            assert!(n.starts_with("Spur gear z20 m2 (2)"), "{n}");
+        }
+        assert_eq!(out["body"], json!("Spur gear z20 m2 (2)"));
+        assert_eq!(out["component"], json!("Spur gear z20 m2 (2)"));
+        // Names are read once, read-only, before anything is built.
+        let reads: Vec<usize> = h.0 .0.iter().enumerate().filter(|(_, (c, _))| c == "document.inspect").map(|(i, _)| i).collect();
+        assert_eq!(reads, [0]);
+        assert_eq!(h.0 .0[0].1, json!({"measure": false, "timeline": "summary", "bodies": "names"}));
+    }
+
+    #[test]
+    fn free_suffix_ignores_case_counts_a_parts_own_sketches_and_skips_lookalikes() {
+        let taken = |names: &[&str]| names.iter().map(|n| n.to_lowercase()).collect::<Vec<_>>();
+        // Nothing there: the plain name.
+        assert_eq!(free_suffix(&taken(&[]), &["Spur gear z20 m2"]), "");
+        // A different gear whose name merely starts the same does not count.
+        assert_eq!(free_suffix(&taken(&["Spur gear z20 m25", "Spur gear z20 m2x"]), &["Spur gear z20 m2"]), "");
+        // Any case; and a part's own sketch (`<name> pitch circle`) marks the name as used.
+        assert_eq!(free_suffix(&taken(&["SPUR GEAR Z20 M2"]), &["Spur gear z20 m2"]), " (2)");
+        assert_eq!(free_suffix(&taken(&["Spur gear z20 m2 pitch circle"]), &["Spur gear z20 m2"]), " (2)");
+        // (2) and (3) taken too: (4).
+        assert_eq!(free_suffix(&taken(&["Spur gear z20 m2", "Spur gear z20 m2 (2)", "spur gear z20 m2 (3) axis"]), &["Spur gear z20 m2"]), " (4)");
+        // Several names share one suffix: one taken moves them all.
+        assert_eq!(free_suffix(&taken(&["Planet 2 z12/18/48 m2"]), &["Sun z12/18/48 m2", "Planet 2 z12/18/48 m2"]), " (2)");
+    }
+
+    #[test]
+    fn every_part_of_a_set_moves_to_the_same_free_suffix() {
+        let doc = json!({"sketches": [{"name": "Planet 2 z12/18/48 m2"}], "timeline": [], "bodies": []});
+        let mut h = Busy(Fake::default(), doc);
+        let out = build(&mut h, Kind::Planetary, &json!({})).unwrap();
+        let comps = out["components"].as_array().unwrap();
+        assert_eq!(comps.len(), 5);
+        assert!(comps.iter().all(|c| c.as_str().unwrap().ends_with(" (2)")), "{comps:?}");
+        // Body names alone (from bodies: "names") count too.
+        let mut h = Busy(Fake::default(), json!({"bodies": ["Rack m2 x20"]}));
+        let out = build(&mut h, Kind::Rack, &json!({})).unwrap();
+        assert_eq!((out["body"].clone(), out["pinion"]["body"].clone()), (json!("Rack m2 x20 (2)"), json!("Pinion z16 m2 (2)")));
     }
 }
 

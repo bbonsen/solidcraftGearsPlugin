@@ -32,12 +32,12 @@ with its default inputs) crashes the app without an error message; the same pack
 0.43.0. The plugin interface (`craft:plugin@0.1.0`) is the same in both versions, so 0.42.0 also
 installs the plugin and shows its forms; it only fails on Run.
 
-Download `gears-0.11.0.zip` from the
+Download `gears-0.11.1.zip` from the
 [latest release](https://github.com/bbonsen/solidcraftGearsPlugin/releases/latest). In SolidCraft
 (desktop), open **Preferences > Plugins > Install plugin…** and pick it. It asks for no permissions. You can also install it from a script:
 
 ```json
-[{"command":"plugin.install","params":{"path":"gears-0.11.0.zip"}}]
+[{"command":"plugin.install","params":{"path":"gears-0.11.1.zip"}}]
 ```
 
 To upgrade an earlier version by script, add `"replace": true`. In Preferences, remove the old version first if installing over it is refused.
@@ -110,6 +110,13 @@ joined to other parts. Each run:
 3. makes the component that was active before active again;
 4. moves the gear's placement into mesh when it does not sit on the origin: the rack's pinion,
    the planets, the cycloidal mate and the cycloidal drive's disc.
+
+**Names are always free.** Before building, each run reads the names already in the design
+(`document.inspect`, read-only) and, when any of its names is taken, adds the first free suffix to
+all of them: a second default spur gear is `Spur gear z20 m2 (2)`, with its sketches
+`Spur gear z20 m2 (2) pitch circle` and so on. Names are compared ignoring case, as SolidCraft
+compares sketch names. (SolidCraft 0.49 refuses a sketch named like another; 0.43 allowed it but
+could then pick the wrong sketch by name.)
 
 So a planet's component turns about the planet's own axis, and a pinion moved along its rack
 keeps its teeth where they belong. Entries that build several gears make one component per gear:
@@ -425,7 +432,7 @@ would differ near the root.
 ```bash
 rustup target add wasm32-unknown-unknown
 cargo install wasm-tools
-./build.sh          # tests, builds the component, writes gears-0.11.0.zip
+./build.sh          # tests, builds the component, writes gears-0.11.1.zip
 ```
 
 `host-check/` runs the packaged component inside SolidCraft's real runtime crate

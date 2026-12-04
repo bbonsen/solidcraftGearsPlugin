@@ -9,7 +9,7 @@ struct Recorder { calls: Vec<(String, Value)>, log: Vec<String>, committed: bool
 
 impl PluginHost for Recorder {
     fn command_catalog(&self) -> Vec<CommandSchema> {
-        ["sketch.create", "sketch.line", "sketch.circle.center", "sketch.finish", "solid.extrude", "solid.sweep", "solid.loft", "component.create", "component.activate", "occurrence.move"]
+        ["sketch.create", "sketch.line", "sketch.circle.center", "sketch.finish", "solid.extrude", "solid.sweep", "solid.loft", "component.create", "component.activate", "occurrence.move", "document.inspect"]
             .iter()
             .map(|n| CommandSchema { name: n.to_string(), input_schema: json!({"type":"object"}), output_schema: json!({}), effect: Effect::Edit, group: None })
             .collect()
@@ -17,6 +17,10 @@ impl PluginHost for Recorder {
     fn run_command(&mut self, name: &str, args: &Value) -> Result<Value> {
         self.calls.push((name.into(), args.clone()));
         // Like SolidCraft's component.create: the new component, its parent and its placement.
+        // A design that already holds a default spur gear, as after a first run.
+        if name == "document.inspect" {
+            return Ok(json!({"timeline": [{"id": 1, "name": "Spur gear z20 m2", "type": "sketch"}], "sketches": [{"id": 1, "name": "Spur gear z20 m2"}], "bodies": ["Spur gear z20 m2"]}));
+        }
         if name == "component.create" {
             let n = self.calls.iter().filter(|(c, _)| c == "component.create").count() as u64;
             return Ok(json!({"component": n, "name": args["name"], "parent": 0, "occurrence": 100 + n, "grounded": false}));
@@ -88,6 +92,9 @@ fn main() {
         let moves = host.calls.iter().filter(|(c, _)| c == "occurrence.move").count();
         let pitch = host.calls.iter().filter(|(_, a)| a["construction"] == json!(true)).count();
         println!("   components: {parts}  moved into mesh: {moves}  pitch curves: {pitch}");
+        if let Some((_, a)) = host.calls.iter().find(|(c, _)| c == "component.create") {
+            println!("   first component: {}", a["name"]);
+        }
         println!("   calls ({}): {}", host.calls.len(), summary.join(" -> "));
         match result {
             Ok(v) => {
