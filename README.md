@@ -90,7 +90,11 @@ outlines 2.55 wide and only icon palette roles (top face `active-1`, sides `acti
 It passes SolidCraft's plugin icon check (`solidcraft_icon_svg::parse`, as `plugin.check` runs it)
 and the built-in icons' `lint_icons.py`.
 
-`icons/` also holds a flat, single-colour icon for each type:
+**The Type dropdown shows a picture of each type**: `icons/<type>.svg`, shipped as
+`icons/types/<type>.svg` and named by `x-solidcraft-icon` on each `oneOf` option. They are flat,
+single-colour (`currentColor`) drawings from the same geometry the types build, and every one
+passes SolidCraft's icon check, which matters because the dropdown shows pictures only when every
+option has one:
 
 ![The twelve type icons at 96 px and at 24 px in light and dark themes](icons/contact-sheet.png)
 

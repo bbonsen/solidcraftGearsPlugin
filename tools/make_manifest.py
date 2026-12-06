@@ -7,7 +7,7 @@ Run from the repository root: python3 tools/make_manifest.py
 import json
 import pathlib
 
-VERSION = "0.12.2"
+VERSION = "0.13.0"
 
 TYPES = [
     ("spur", "Spur gear"),
@@ -65,8 +65,9 @@ def choice(title, visible, default, options):
 HAND = [("right", "Right hand"), ("left", "Left hand")]
 
 props = {
+    # Each option shows its picture in the dropdown (build.sh ships icons/<type>.svg there).
     "type": {"type": "string", "title": "Type", "default": "spur",
-             "oneOf": [{"const": t, "title": title} for t, title in TYPES]},
+             "oneOf": [{"const": t, "title": title, "x-solidcraft-icon": f"icons/types/{t}.svg"} for t, title in TYPES]},
 
     # Size
     "teeth": integer("Teeth", only("spur", "helical", "herringbone", "internal", "rack", "bevel", "worm-wheel", "cycloidal"),

@@ -242,7 +242,8 @@ fn svg(parts: &[Part]) -> String {
     let scale = (54.0 - STROKE) / span;
     let mid = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
     let f = |p: [f64; 2]| [32.0 + (p[0] - mid[0]) * scale, 32.0 - (p[1] - mid[1]) * scale];
-    let mut s = String::from("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\" fill=\"none\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\n");
+    // Paint on each element, as SolidCraft's icon check requires (nothing inherited from <svg>).
+    let mut s = String::from("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\">\n");
     for part in parts {
         match part {
             Part::Fill(rings) => {
@@ -250,7 +251,11 @@ fn svg(parts: &[Part]) -> String {
                 let _ = writeln!(s, "  <path d=\"{}\" fill=\"currentColor\" fill-rule=\"evenodd\"/>", d.join(" "));
             }
             Part::Line(pts, closed) => {
-                let _ = writeln!(s, "  <path d=\"{}\" stroke=\"currentColor\" stroke-width=\"{STROKE}\"/>", path(pts, &f, *closed));
+                let _ = writeln!(
+                    s,
+                    "  <path d=\"{}\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"{STROKE}\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>",
+                    path(pts, &f, *closed)
+                );
             }
         }
     }

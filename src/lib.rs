@@ -2144,5 +2144,34 @@ mod tests {
         }
         assert!(svg.len() < 64 * 1024);
     }
+
+    #[test]
+    fn every_type_option_has_a_picture_the_package_ships() {
+        // The dropdown shows pictures only when every option names one that passes the check.
+        let schema = gear_schema();
+        let options = schema["properties"]["type"]["oneOf"].as_array().unwrap();
+        assert_eq!(options.len(), 12);
+        let build = include_str!("../build.sh");
+        assert!(build.contains("z.write(f\"icons/{name}\""), "build.sh ships each option's picture");
+        for o in options {
+            let ty = o["const"].as_str().unwrap();
+            assert_eq!(o["x-solidcraft-icon"], json!(format!("icons/types/{ty}.svg")), "{ty}");
+            // build.sh copies icons/<type>.svg there: it must exist and follow the icon rules.
+            let path = format!("{}/icons/{ty}.svg", env!("CARGO_MANIFEST_DIR"));
+            let svg = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("{path} missing"));
+            assert!(svg.contains("viewBox=\"0 0 64 64\"") && svg.len() < 64 * 1024, "{ty}");
+            for colour in svg.split('"').filter(|v| v.starts_with('#')) {
+                panic!("{ty}: fixed colour {colour}; the pictures use currentColor");
+            }
+            for part in svg.split("<path").skip(1) {
+                let tag = part.split('>').next().unwrap();
+                if tag.contains("stroke=\"currentColor\"") {
+                    assert!(tag.contains("stroke-width=") && tag.contains("stroke-linejoin=\"round\"") && tag.contains("stroke-linecap=\"round\""), "{ty}");
+                }
+                let d = tag.split("d=\"").nth(1).unwrap().split('"').next().unwrap();
+                assert!(d.chars().all(|c| "MLCQAZ0123456789 .-".contains(c)), "{ty}: path data");
+            }
+        }
+    }
 }
 

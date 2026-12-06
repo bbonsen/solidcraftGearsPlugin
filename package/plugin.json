@@ -1,7 +1,7 @@
 {
  "id": "gears",
  "name": "Gears",
- "version": "0.12.2",
+ "version": "0.13.0",
  "description": "Spur, helical, herringbone, internal, planetary, rack, bevel, hypoid, worm and cycloidal gears from one Gear command.",
  "capabilities": [
   "commands@0.1"
@@ -54,51 +54,63 @@
        "oneOf": [
         {
          "const": "spur",
-         "title": "Spur gear"
+         "title": "Spur gear",
+         "x-solidcraft-icon": "icons/types/spur.svg"
         },
         {
          "const": "helical",
-         "title": "Helical gear"
+         "title": "Helical gear",
+         "x-solidcraft-icon": "icons/types/helical.svg"
         },
         {
          "const": "herringbone",
-         "title": "Herringbone gear"
+         "title": "Herringbone gear",
+         "x-solidcraft-icon": "icons/types/herringbone.svg"
         },
         {
          "const": "internal",
-         "title": "Internal gear"
+         "title": "Internal gear",
+         "x-solidcraft-icon": "icons/types/internal.svg"
         },
         {
          "const": "planetary",
-         "title": "Planetary set"
+         "title": "Planetary set",
+         "x-solidcraft-icon": "icons/types/planetary.svg"
         },
         {
          "const": "rack",
-         "title": "Rack and pinion"
+         "title": "Rack and pinion",
+         "x-solidcraft-icon": "icons/types/rack.svg"
         },
         {
          "const": "bevel",
-         "title": "Bevel gear"
+         "title": "Bevel gear",
+         "x-solidcraft-icon": "icons/types/bevel.svg"
         },
         {
          "const": "hypoid",
-         "title": "Hypoid gear"
+         "title": "Hypoid gear",
+         "x-solidcraft-icon": "icons/types/hypoid.svg"
         },
         {
          "const": "worm",
-         "title": "Worm"
+         "title": "Worm",
+         "x-solidcraft-icon": "icons/types/worm.svg"
         },
         {
          "const": "worm-wheel",
-         "title": "Worm wheel"
+         "title": "Worm wheel",
+         "x-solidcraft-icon": "icons/types/worm-wheel.svg"
         },
         {
          "const": "cycloidal",
-         "title": "Cycloidal gear"
+         "title": "Cycloidal gear",
+         "x-solidcraft-icon": "icons/types/cycloidal.svg"
         },
         {
          "const": "cycloidal-drive",
-         "title": "Cycloidal drive"
+         "title": "Cycloidal drive",
+         "x-solidcraft-icon": "icons/types/cycloidal-drive.svg"
         }
        ]
       },
