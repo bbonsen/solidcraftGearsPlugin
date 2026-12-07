@@ -1,43 +1,46 @@
 # Gears: a SolidCraft plugin
 
-Makes gears in SolidCraft. It adds one **Gear** command to the Plugins group on the Model tab and
-to the Plugins menu. Pick a **Type** in its dialog and the dialog shows that type's fields only;
-the plugin computes the tooth profile, then builds it with ordinary SolidCraft commands:
+Twelve kinds of gear for [SolidCraft](https://github.com/tangency-labs/solidcraft), behind one
+**Gear** button.
 
-| Type | Builds it as |
-|---|---|
-| `spur` | The profile (a closed sketch polyline, plus an optional bore circle), extruded |
-| `helical` | The profile, swept along a straight line on the gear's axis with a twist |
-| `herringbone` | Two helical halves swept outwards from mid-width with opposite twists, joined |
-| `bevel` | The heel profile, swept towards the cone apex while it shrinks; the bore is cut after |
-| `worm` | The worm's section square to its axis, swept with one turn per lead; long worms in joined sections |
-| `worm-wheel` | A helical gear that meshes with a `worm` |
-| `internal` | A ring with teeth on the inside: an outer circle and the toothed inner outline, extruded |
-| `planetary` | A sun, its planets and a ring, each in its own component, all placed in mesh |
-| `rack` | A straight rack, extruded, plus (optionally) a spur pinion extruded in mesh with it |
-| `cycloidal` | A gear with cycloidal (clock-style) teeth, and optionally its mate, extruded in mesh |
-| `cycloidal-drive` | A cycloidal reducer's lobed disc and its pin housing, each in its own component |
-| `hypoid` | One member of a hypoid pair: the heel profile swept towards the apex while it shrinks and twists (an approximation, see below) |
+![The twelve gear types: spur, helical, herringbone, internal, planetary set, rack and pinion, bevel, hypoid, worm, worm wheel, cycloidal gear and cycloidal drive](icons/overview.png)
 
-The result is ordinary editable sketches, extrudes and sweeps, so you can modify it later. The
-whole run is a single undo step. The plugin needs no file, network or settings access.
+Click **Gear** (in the Plugins group on the Model tab, or the Plugins menu), pick a **Type**, and
+the dialog shows only that type's options. The plugin computes the tooth profile and builds it
+with ordinary SolidCraft commands, so the result is a normal sketch with an extrude or sweep that
+you can edit later. Each gear is its own component, the whole run is one undo step, and the
+plugin needs no file, network or settings access.
 
-![Two meshing profiles](preview.png)
+| Type | `type` value | Builds it as |
+|---|---|---|
+| Spur gear | `spur` | The profile (a closed sketch polyline, plus an optional bore circle), extruded |
+| Helical gear | `helical` | The profile, swept along a straight line on the gear's axis with a twist |
+| Herringbone gear | `herringbone` | Two helical halves swept outwards from mid-width with opposite twists, joined |
+| Internal gear | `internal` | A ring with teeth on the inside: an outer circle and the toothed inner outline, extruded |
+| Planetary set | `planetary` | A sun, its planets and a ring, each in its own component, all placed in mesh |
+| Rack and pinion | `rack` | A straight rack, extruded, plus (optionally) a spur pinion extruded in mesh with it |
+| Bevel gear | `bevel` | The heel profile, swept towards the cone apex while it shrinks; the bore is cut after |
+| Hypoid gear | `hypoid` | One member of a hypoid pair: the heel profile swept towards the apex while it shrinks and twists (an approximation, see below) |
+| Worm | `worm` | The worm's section square to its axis, swept with one turn per lead; long worms in joined sections |
+| Worm wheel | `worm-wheel` | A helical gear that meshes with a `worm` |
+| Cycloidal gear | `cycloidal` | A gear with cycloidal (clock-style) teeth, and optionally its mate, extruded in mesh |
+| Cycloidal drive | `cycloidal-drive` | A cycloidal reducer's lobed disc and its pin housing, each in its own component |
 
 ## Install
 
-**Requires SolidCraft 0.46.0 or later** (tested against 0.49.1's plugin loader and runtime). The
+**Requires SolidCraft 0.46.0 or later** (checked against SolidCraft's loaders and checks up to 0.55.0). The
 Gear dialog shows and hides fields by type, which SolidCraft's dialogs support from 0.46.0; older
 versions cannot draw it. On SolidCraft 0.43.0–0.45.x, use
 [Gears 0.11.1](https://github.com/bbonsen/solidcraftGearsPlugin/tree/0.11.1-last-for-0.43),
 which has one command per type. (SolidCraft 0.42.0 crashes on Run with any version.)
 
-Download `gears-0.12.0.zip` from the
+Download `gears-0.13.0.zip` from the
 [latest release](https://github.com/bbonsen/solidcraftGearsPlugin/releases/latest). In SolidCraft
-(desktop), open **Preferences > Plugins > Install plugin…** and pick it. It asks for no permissions. You can also install it from a script:
+(desktop), open **Preferences > Plugins > Install plugin…** and pick it. (Take the zip named
+`gears-…zip`, not GitHub's "Source code" archives.) It asks for no permissions. You can also install it from a script:
 
 ```json
-[{"command":"plugin.install","params":{"path":"gears-0.12.0.zip"}}]
+[{"command":"plugin.install","params":{"path":"gears-0.13.0.zip"}}]
 ```
 
 To upgrade an earlier version by script, add `"replace": true`. In Preferences, remove the old version first if installing over it is refused.
@@ -45,22 +48,7 @@ To upgrade an earlier version by script, add `"replace": true`. In Preferences, 
 ## The Gear command
 
 One command, **Gear** (menu and dialog title "Gear", ribbon label "Gear"). Its first field,
-**Type**, is a dropdown of the twelve types:
-
-| Type value | Shown as |
-|---|---|
-| `spur` | Spur gear |
-| `helical` | Helical gear |
-| `herringbone` | Herringbone gear |
-| `internal` | Internal gear |
-| `planetary` | Planetary set |
-| `rack` | Rack and pinion |
-| `bevel` | Bevel gear |
-| `hypoid` | Hypoid gear |
-| `worm` | Worm |
-| `worm-wheel` | Worm wheel |
-| `cycloidal` | Cycloidal gear |
-| `cycloidal-drive` | Cycloidal drive |
+**Type**, is a dropdown of the twelve types in the table above, each with its picture.
 
 Each field carries `x-solidcraft-visible-when`, so the dialog shows only the fields the chosen type
 uses, and leaves the rest out of Run and of the live preview. Fields whose default depends on the
@@ -92,11 +80,11 @@ and the built-in icons' `lint_icons.py`.
 
 **The Type dropdown shows a picture of each type**: `icons/<type>.svg`, shipped as
 `icons/types/<type>.svg` and named by `x-solidcraft-icon` on each `oneOf` option. They are flat,
-single-colour (`currentColor`) drawings from the same geometry the types build, and every one
-passes SolidCraft's icon check, which matters because the dropdown shows pictures only when every
-option has one:
-
-![The twelve type icons at 96 px and at 24 px in light and dark themes](icons/contact-sheet.png)
+single-colour (`currentColor`) drawings from the same geometry the types build (the overview at
+the top shows them), and every one passes SolidCraft's icon check, which matters because the
+dropdown shows pictures only when every option has one. `icons/contact-sheet.png` shows them at
+the 24 px dropdown size in the light and dark themes, and `tools/make_overview.py` redraws the
+overview.
 
 They are drawn from the plugin's own geometry code (`cargo run --example icons` rewrites them):
 the real tooth outlines for spur, internal, planetary, rack and pinion, worm wheel and both
@@ -439,6 +427,8 @@ distances to place them: the axes cross at 90°, `offset_mm` apart.
 
 ## Geometry
 
+![A 20-tooth spur gear meshing with a 12-tooth pinion, a bevel gear's heel profile, and worm sections](preview.png)
+
 Spur, helical and herringbone gears have standard full-depth teeth:
 
 - addendum = 1 × module
@@ -456,7 +446,7 @@ would differ near the root.
 ```bash
 rustup target add wasm32-unknown-unknown
 cargo install wasm-tools
-./build.sh          # tests, builds the component, writes gears-0.12.0.zip
+./build.sh          # tests, builds the component, writes gears-0.13.0.zip
 ```
 
 `host-check/` runs the packaged component inside SolidCraft's real runtime crate
