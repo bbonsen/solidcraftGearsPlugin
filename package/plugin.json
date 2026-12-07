@@ -1,7 +1,7 @@
 {
  "id": "gears",
  "name": "Gears",
- "version": "0.13.0",
+ "version": "0.14.0",
  "description": "Spur, helical, herringbone, internal, planetary, rack, bevel, hypoid, worm and cycloidal gears from one Gear command.",
  "capabilities": [
   "commands@0.1"
@@ -19,6 +19,7 @@
    "sketch.line",
    "solid.extrude",
    "solid.loft",
+   "solid.revolve",
    "solid.sweep"
   ],
   "limits": {
@@ -476,15 +477,19 @@
       "member": {
        "type": "string",
        "title": "Build",
-       "default": "gear",
+       "default": "pair",
        "oneOf": [
         {
+         "const": "pair",
+         "title": "Ring gear and pinion, in mesh"
+        },
+        {
          "const": "gear",
-         "title": "Ring gear"
+         "title": "Ring gear only"
         },
         {
          "const": "pinion",
-         "title": "Pinion"
+         "title": "Pinion only"
         }
        ],
        "x-solidcraft-visible-when": {
@@ -508,7 +513,10 @@
        ],
        "x-solidcraft-visible-when": {
         "field": "type",
-        "eq": "cycloidal"
+        "in": [
+         "bevel",
+         "cycloidal"
+        ]
        }
       },
       "sun_teeth": {
@@ -625,7 +633,10 @@
        "default": 0,
        "x-solidcraft-visible-when": {
         "field": "type",
-        "eq": "rack"
+        "in": [
+         "rack",
+         "hypoid"
+        ]
        }
       },
       "mate_bore": {
@@ -635,7 +646,10 @@
        "default": 0,
        "x-solidcraft-visible-when": {
         "field": "type",
-        "eq": "cycloidal"
+        "in": [
+         "bevel",
+         "cycloidal"
+        ]
        }
       },
       "sun_bore": {

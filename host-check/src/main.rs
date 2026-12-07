@@ -9,7 +9,7 @@ struct Recorder { calls: Vec<(String, Value)>, log: Vec<String>, committed: bool
 
 impl PluginHost for Recorder {
     fn command_catalog(&self) -> Vec<CommandSchema> {
-        ["sketch.create", "sketch.line", "sketch.circle.center", "sketch.finish", "solid.extrude", "solid.sweep", "solid.loft", "component.create", "component.activate", "occurrence.move", "document.inspect"]
+        ["sketch.create", "sketch.line", "sketch.circle.center", "sketch.finish", "solid.extrude", "solid.sweep", "solid.loft", "solid.revolve", "component.create", "component.activate", "occurrence.move", "document.inspect"]
             .iter()
             .map(|n| CommandSchema { name: n.to_string(), input_schema: json!({"type":"object"}), output_schema: json!({}), effect: Effect::Edit, group: None })
             .collect()
@@ -56,6 +56,8 @@ fn main() {
         ("hypoid", "gear, bore 12", json!({"member": "gear", "bore": 12})),
         ("hypoid", "pinion", json!({"member": "pinion"})),
         ("hypoid", "bad: offset 40", json!({"offset": 40})),
+        ("hypoid", "pair (default), pitch circles", json!({"pitch_geometry": true})),
+        ("hypoid", "straight pair: spiral 0, offset 0", json!({"spiral_angle": 0, "offset": 0})),
         ("internal", "60 teeth", json!({})),
         ("internal", "300 teeth", json!({"teeth": 300, "module": 1})),
         ("planetary", "12/18/48 x3, bores", json!({"sun_bore": 5, "planet_bore": 4})),

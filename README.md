@@ -34,13 +34,13 @@ versions cannot draw it. On SolidCraft 0.43.0–0.45.x, use
 [Gears 0.11.1](https://github.com/bbonsen/solidcraftGearsPlugin/tree/0.11.1-last-for-0.43),
 which has one command per type. (SolidCraft 0.42.0 crashes on Run with any version.)
 
-Download `gears-0.13.0.zip` from the
+Download `gears-0.14.0.zip` from the
 [latest release](https://github.com/bbonsen/solidcraftGearsPlugin/releases/latest). In SolidCraft
 (desktop), open **Preferences > Plugins > Install plugin…** and pick it. (Take the zip named
 `gears-…zip`, not GitHub's "Source code" archives.) It asks for no permissions. You can also install it from a script:
 
 ```json
-[{"command":"plugin.install","params":{"path":"gears-0.13.0.zip"}}]
+[{"command":"plugin.install","params":{"path":"gears-0.14.0.zip"}}]
 ```
 
 To upgrade an earlier version by script, add `"replace": true`. In Preferences, remove the old version first if installing over it is refused.
@@ -220,17 +220,29 @@ gear needs no thrust bearing.
 | `module` | 2 | Module at the large end (heel) |
 | `pressure_angle` | 20 | 14.5, 20 or 25 degrees |
 | `face_width` | 0 | Tooth length along the cone in mm. 0 means a third of the cone distance; at most half |
+| `build` | both | `both`: the gear and its mate, placed in mesh; `gear`: this gear only |
+| `mate_bore` | 0 | The mate's bore, mm |
 
 `bore`, `backlash`, `plane` and `flank_points` work as for `spur`.
 
-The heel lies on the sketch plane, and the teeth run along +normal towards the apex. The pitch
-angle is atan(teeth / mate_teeth). The heel profile uses Tredgold's approximation, the usual way
-straight bevel teeth are drawn: it is the profile of a spur gear with teeth / cos(pitch angle)
-teeth on the back cone, laid into the plane square to the axis. A scaled sweep then takes every
-point of it straight towards the cone apex.
+**The pair.** By default both gears are built, each in its own component: this gear on the
+sketch plane, axis along its normal, and its mate (`mate_teeth`, same module) with its axis at
+90°, the two pitch cones touching along a common line and meeting at the cone apex, turned so a
+tooth space faces this gear's tooth. Straight teeth mesh: a test samples both tooth surfaces
+along the whole face and finds no point of either inside the other (and finds them clashing
+deep when the mate is turned half a tooth).
 
-To make the mate, swap `teeth` and `mate_teeth`. The two axes meet at 90° at the cone apex, which
-is `apex_distance_mm` (returned) along each gear's axis from its heel plane.
+**The teeth.** The pitch angle is atan(teeth / mate_teeth). Teeth are drawn with Tredgold's
+approximation, the usual way straight bevel teeth are drawn: on the back cone, as a spur gear of
+radius r / cos(pitch angle). Every surface of a straight bevel tooth is a cone through the apex,
+so the plugin projects that outline from the apex onto a flat back face at the heel's root
+circle, sweeps it towards the apex while it shrinks, and trims the result to the back cone at the
+heel and the front cone at the toe (a revolve cut). The teeth are whole, 2.25 × module deep along
+the back cone at any pitch angle, and the outside diameter is d + 2 × module × cos(pitch angle).
+Gears up to 0.13.0 laid the outline flat into the plane, which thinned the teeth by
+cos²(pitch angle): flat gears such as a hypoid ring gear came out "squished".
+
+The reply gives each gear's pitch angle, cone distance and apex distance (from its back face).
 
 ## Worms (type `worm`) and worm wheels (type `worm-wheel`)
 
@@ -389,12 +401,12 @@ Any spur gear of type `spur` with the same module and pressure angle meshes with
 ## Hypoid gears (type `hypoid`, an approximation)
 
 A hypoid pair is a spiral bevel pair whose pinion axis is offset from the gear's, so the shafts
-cross without meeting. This type builds one member per run; run it twice, with `member` set
-to `gear` and then `pinion` and the other inputs unchanged.
+cross without meeting. By default the command builds the pair: the ring gear and the pinion, each
+in its own component, placed in mesh.
 
 | Field | Default | Meaning |
 |---|---|---|
-| `member` | gear | `gear` (the ring gear) or `pinion` |
+| `member` | pair | `pair` (ring gear and pinion, in mesh), `gear` (the ring gear only) or `pinion` (the pinion only) |
 | `gear_teeth` | 37 | Ring gear teeth |
 | `pinion_teeth` | 11 | Pinion teeth (not more than the gear's) |
 | `module` | 2 | The gear's module at the heel |
@@ -403,6 +415,7 @@ to `gear` and then `pinion` and the other inputs unchanged.
 | `offset` | 8 | Distance between the axes, mm, up to a quarter of the gear's pitch diameter. 0 gives a spiral bevel pair |
 | `hand` | left | The pinion's hand; the gear takes the other |
 | `face_width` | 0 | Tooth length along the cone, mm. 0 means 0.3 × the gear's cone distance |
+| `pinion_bore` | 0 | The pinion's bore in a pair, mm (`bore` is the ring gear's, or the single member's) |
 
 `bore`, `backlash` (normal), `plane` and `flank_points` work as for `spur`.
 
@@ -414,16 +427,20 @@ How the pair is sized (the usual first-order rules):
   module × cos(gear spiral) / cos(pinion spiral): the offset makes the pinion larger
 - pitch cone angles as for a bevel pair with the same tooth counts
 
-Each member is built like a `bevel` gear, from a Tredgold heel profile in the transverse plane,
-but the sweep also twists. The twist is chosen so the teeth cross the mean cone at the member's
-spiral angle, which makes each tooth a conical spiral.
+Each member is built like a `bevel` gear (whole teeth, trimmed to the back and front cones), but
+the sweep also twists, so the teeth cross the mean cone at the member's spiral angle. In a pair,
+the pinion's axis crosses the ring gear's at 90°, `offset` away; it is slid along its axis until
+the two pitch cones' mid-face points meet, and turned so a tooth space faces the gear's tooth
+there, allowing for each member's twist.
 
-**This is not a machine-generated hypoid tooth.** In a real hypoid pair the offset also changes
-the pitch cones, and the flanks come from a cutting machine's motion. Here the cones are those
-of a bevel pair and the flanks are spiral sweeps. The parts look right and suit visualisation
-and 3D-printed prototypes with some backlash; they will not run like a cut automotive hypoid.
-Expect to tune backlash and placement. The reply gives both members' pitch angles, cone and apex
-distances to place them: the axes cross at 90°, `offset_mm` apart.
+**Spiral teeth do not truly mesh.** Real spiral and hypoid flanks come from a cutting machine's
+generating motion. Here each tooth is a Tredgold outline swept with a twist about its own axis,
+which keeps the right spiral angle on the pitch cone but not across the tooth depth, and not the
+flank shape the mate needs. Sampled along the whole face, the two members' teeth overlap by around
+one module (0.85–1.16 × module for spiral angles 5–40° and offsets 4–12 mm). So a spiral or hypoid
+pair is right for a layout or a visual model, not for gears that must run; the command says so in
+its reply. With `spiral_angle` 0 and `offset` 0 the pair has straight teeth, which do mesh, and a
+straight bevel pair (`bevel`) is the type to use for printed gears.
 
 ## Geometry
 
@@ -446,7 +463,7 @@ would differ near the root.
 ```bash
 rustup target add wasm32-unknown-unknown
 cargo install wasm-tools
-./build.sh          # tests, builds the component, writes gears-0.13.0.zip
+./build.sh          # tests, builds the component, writes gears-0.14.0.zip
 ```
 
 `host-check/` runs the packaged component inside SolidCraft's real runtime crate

@@ -4,7 +4,7 @@
 
 pub mod gear;
 
-use gear::{BevelGear, CycloidalDrive, CycloidalGear, Hypoid, InternalGear, Mods, Placement, Planetary, Rack, SpurGear, Worm};
+use gear::{bevel_pair_frame, BevelGear, CycloidalDrive, CycloidalGear, Frame, Hypoid, InternalGear, Mods, Placement, Planetary, Rack, SpurGear, Worm};
 use serde_json::{json, Value};
 use std::f64::consts::PI;
 
@@ -83,6 +83,18 @@ fn path_plane(plane: &str) -> &'static str {
     match plane {
         "XY" => "XZ",
         _ => "XY",
+    }
+}
+
+/// A point of the gear's meridian (`radius` from its axis, `height` along it) in a sketch on
+/// `path_plane(plane)`, which contains the axis: XY gears use XZ (x = X, y = −Z), XZ gears XY
+/// (axis along y), YZ gears XY (axis along x).
+fn meridian_point(plane: &str, radius: f64, height: f64) -> Value {
+    let (r, h) = (round(radius), round(height));
+    match plane {
+        "XZ" => json!([r, h]),
+        "YZ" => json!([h, r]),
+        _ => json!([r, -h]),
     }
 }
 
@@ -172,17 +184,39 @@ fn plane_axes(plane: &str) -> [[f64; 3]; 3] {
 /// The rigid move (row-major 3 × 4) that takes a part built about its component's origin on
 /// `plane` to `place`: a turn about the plane's normal, then the move to the centre.
 fn placement_matrix(plane: &str, place: Placement) -> Vec<f64> {
-    let [u, v, n] = plane_axes(plane);
     let (sin, cos) = place.turn.sin_cos();
+    frame_matrix(
+        plane,
+        &Frame {
+            x: [cos, sin, 0.0],
+            y: [-sin, cos, 0.0],
+            z: [0.0, 0.0, 1.0],
+            origin: [place.centre[0], place.centre[1], 0.0],
+        },
+    )
+}
+
+/// The rigid move (row-major 3 × 4) that takes a part built about its component's origin on
+/// `plane` to `frame`, given in the plane's coordinates (x, y in it, z along its normal).
+/// R = B·F·Bᵀ, with B the plane's axes and F the frame's; t = B·origin.
+fn frame_matrix(plane: &str, frame: &Frame) -> Vec<f64> {
+    let b = plane_axes(plane); // rows: the plane's x, y and normal in the component's coordinates
+    let f = [frame.x, frame.y, frame.z]; // the frame's axes in plane coordinates
     let mut m = Vec::with_capacity(12);
     for i in 0..3 {
         for j in 0..3 {
-            // R = cos·(u uᵀ + v vᵀ) + sin·(v uᵀ − u vᵀ) + n nᵀ turns u towards v.
+            // Σₖₗ B[k][i] · f[l][k] · B[l][j]: column l of F is the frame's axis l.
+            let mut v = 0.0;
+            for k in 0..3 {
+                for l in 0..3 {
+                    v += b[k][i] * f[l][k] * b[l][j];
+                }
+            }
             // Full precision: SolidCraft checks |RᵀR − I| against 1e-9, and rounding to the
             // micrometre (as for sketch coordinates) leaves ~1e-7.
-            m.push(cos * (u[i] * u[j] + v[i] * v[j]) + sin * (v[i] * u[j] - u[i] * v[j]) + n[i] * n[j] + 0.0);
+            m.push(v + 0.0);
         }
-        m.push(round(place.centre[0] * u[i] + place.centre[1] * v[i]));
+        m.push(round((0..3).map(|k| frame.origin[k] * b[k][i]).sum::<f64>()));
     }
     m
 }
@@ -260,6 +294,12 @@ fn begin_part(host: &mut dyn Host, name: &str) -> Result<Part, Failure> {
 /// part of a profile), the component it was made in active again, and the part moved into
 /// `place` when that is not the origin.
 fn end_part(host: &mut dyn Host, c: &Common, part: Part, name: &str, pitch: Pitch, offset: f64, place: Placement) -> Result<(), Failure> {
+    let matrix = (place != Placement::ORIGIN).then(|| placement_matrix(c.plane, place));
+    end_part_moved(host, c, part, name, pitch, offset, matrix)
+}
+
+/// `end_part` for a part placed anywhere in 3D: `matrix` is its rigid move (None: stays put).
+fn end_part_moved(host: &mut dyn Host, c: &Common, part: Part, name: &str, pitch: Pitch, offset: f64, matrix: Option<Vec<f64>>) -> Result<(), Failure> {
     if c.pitch {
         match pitch {
             Pitch::None => {}
@@ -284,11 +324,11 @@ fn end_part(host: &mut dyn Host, c: &Common, part: Part, name: &str, pitch: Pitc
         }
     }
     host.run("component.activate", json!({"component": part.parent}))?;
-    if place != Placement::ORIGIN {
+    if let Some(matrix) = matrix {
         if part.occurrence.is_null() {
             return Err(Failure::Command("component.create".into(), format!("no placement came back for {name}, so it cannot be moved into mesh")));
         }
-        host.run("occurrence.move", json!({"occurrence": part.occurrence, "matrix": placement_matrix(c.plane, place)}))?;
+        host.run("occurrence.move", json!({"occurrence": part.occurrence, "matrix": matrix}))?;
     }
     Ok(())
 }
@@ -594,35 +634,63 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
                 flank_points: c.flank_points,
                 face_width: num(params, "face_width", 0.0)?,
             };
-            let name = format!("Bevel gear z{}:{} m{}", b.teeth, b.mate_teeth, b.module);
-            b.profile().map_err(profile_err)?;
-            check_bevel_bore(&c, &b)?;
-            let name = unique_names(host, &[name])?.remove(0);
+            let both = match params.get("build").and_then(Value::as_str).unwrap_or("both") {
+                "both" => true,
+                "gear" => false,
+                _ => return Err(Failure::Input("build", "must be both or gear".into())),
+            };
+            // The mate: the other gear of the pair, same module and face width.
+            let mate = BevelGear { teeth: b.mate_teeth, mate_teeth: b.teeth, face_width: b.face(), ..b.clone() };
+            check_bevel_bore(c.bore, &b)?;
+            let mate_bore = num(params, "mate_bore", 0.0)?;
+            if both {
+                check_bevel_bore(mate_bore, &mate).map_err(|f| match f { Failure::Input(_, r) => Failure::Input("mate_bore", r), other => other })?;
+            }
+            let base = format!("Bevel gear z{}:{} m{}", b.teeth, b.mate_teeth, b.module);
+            let mate_base = format!("Bevel gear z{}:{} m{}", mate.teeth, mate.mate_teeth, mate.module);
+            let mate_base = if mate_base == base { format!("{base} mate") } else { mate_base };
+            let names = unique_names(host, &if both { vec![base, mate_base] } else { vec![base] })?;
+            let name = names[0].clone();
             let part = begin_part(host, &name)?;
-            let pts = cone_gear(host, &c, &b, &name, 0.0)?;
-            // The pitch circle at the heel, where the module is given.
-            end_part(host, &c, part, &name, Pitch::Circle(b.pitch_radius()), 0.0, Placement::ORIGIN)?;
-            let delta = b.pitch_angle();
-            let len = b.axial_length();
-            host.progress(1.0, "done");
-            Ok(json!({
+            let pts = cone_gear(host, &c, &b, &name, 0.0, c.bore)?;
+            // The pitch circle at the heel, where the module is given: back_offset below the back face.
+            end_part(host, &c, part, &name, Pitch::Circle(b.pitch_radius()), -b.back_offset(), Placement::ORIGIN)?;
+            let mut out = json!({
                 "body": name,
                 "component": name,
                 "teeth": b.teeth,
                 "mate_teeth": b.mate_teeth,
                 "module_mm": b.module,
                 "pressure_angle_deg": b.pressure_angle,
-                "pitch_angle_deg": delta.to_degrees(),
+                "pitch_angle_deg": b.pitch_angle().to_degrees(),
                 "pitch_diameter_mm": 2.0 * b.pitch_radius(),
-                "outside_diameter_mm": 2.0 * (b.pitch_radius() + b.module * delta.cos()),
+                "outside_diameter_mm": 2.0 * b.outside_radius(),
                 "cone_distance_mm": b.cone_distance(),
                 "face_width_mm": b.face(),
-                "axial_length_mm": len,
+                "axial_length_mm": b.axial_length(),
                 "apex_distance_mm": b.apex_distance(),
                 "profile_points": pts,
-                "mating_note": "make the mate with teeth and mate_teeth swapped; the two axes meet at 90 degrees at the cone apex, apex_distance_mm along each gear's axis from its heel plane",
                 "approximation": "Tredgold's back-cone approximation, the usual way straight bevel teeth are drawn",
-            }))
+            });
+            if both {
+                // In mesh: shafts at 90°, the cones touching along a common line, a tooth space of
+                // the mate facing this gear's tooth.
+                let frame = bevel_pair_frame(&b, &mate, 0.0, 0.0, 0.0);
+                let mname = names[1].clone();
+                host.progress(0.5, "mate");
+                let part = begin_part(host, &mname)?;
+                cone_gear(host, &c, &mate, &mname, 0.0, mate_bore)?;
+                end_part_moved(host, &c, part, &mname, Pitch::Circle(mate.pitch_radius()), -mate.back_offset(), Some(frame_matrix(c.plane, &frame)))?;
+                out["mate"] = json!({"body": mname, "component": mname, "teeth": mate.teeth,
+                    "pitch_angle_deg": mate.pitch_angle().to_degrees(), "pitch_diameter_mm": 2.0 * mate.pitch_radius(),
+                    "outside_diameter_mm": 2.0 * mate.outside_radius(), "apex_distance_mm": mate.apex_distance()});
+                out["components"] = json!([name, mname]);
+                out["mating_note"] = json!("the mate is placed in mesh: shafts at 90 degrees meeting at the common cone apex");
+            } else {
+                out["mating_note"] = json!("make the mate with teeth and mate_teeth swapped; the two axes meet at 90 degrees at the cone apex, apex_distance_mm along each gear's axis from its back face");
+            }
+            host.progress(1.0, "done");
+            Ok(out)
         }
         Kind::Rack => {
             let module = num(params, "module", 2.0)?;
@@ -707,10 +775,11 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
                 flank_points: c.flank_points,
                 face_width: num(params, "face_width", 0.0)?,
             };
-            let build_pinion = match params.get("member").and_then(Value::as_str).unwrap_or("gear") {
-                "gear" => false,
-                "pinion" => true,
-                _ => return Err(Failure::Input("member", "must be gear or pinion".into())),
+            let (with_gear, with_pinion) = match params.get("member").and_then(Value::as_str).unwrap_or("pair") {
+                "pair" => (true, true),
+                "gear" => (true, false),
+                "pinion" => (false, true),
+                _ => return Err(Failure::Input("member", "must be pair, gear or pinion".into())),
             };
             // `hand` is the pinion's; the gear takes the other hand.
             let pinion_right = match params.get("hand").and_then(Value::as_str).unwrap_or("left") {
@@ -719,23 +788,52 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
                 _ => return Err(Failure::Input("hand", "must be right or left".into())),
             };
             let (gear, pinion) = h.members().map_err(profile_err)?;
-            let (m, right) = if build_pinion { (&pinion, pinion_right) } else { (&gear, !pinion_right) };
-            let twist = m.twist.to_degrees() * if right { 1.0 } else { -1.0 };
-            let name = format!(
-                "Hypoid {} z{}:{} m{} E{} {}",
-                if build_pinion { "pinion" } else { "gear" },
-                h.gear_teeth,
-                h.pinion_teeth,
-                h.module,
-                h.offset,
-                if right { "RH" } else { "LH" }
-            );
-            m.bevel.profile().map_err(profile_err)?;
-            check_bevel_bore(&c, &m.bevel)?;
-            let name = unique_names(host, &[name])?.remove(0);
-            let part = begin_part(host, &name)?;
-            let pts = cone_gear(host, &c, &m.bevel, &name, twist)?;
-            end_part(host, &c, part, &name, Pitch::Circle(m.bevel.pitch_radius()), 0.0, Placement::ORIGIN)?;
+            let sign = |right: bool| if right { 1.0 } else { -1.0 };
+            // Signed twists (radians): right hand turns positive towards the apex.
+            let (gear_twist, pinion_twist) = (gear.twist * sign(!pinion_right), pinion.twist * sign(pinion_right));
+            let pinion_bore = num(params, "pinion_bore", 0.0)?;
+            if with_gear {
+                check_bevel_bore(c.bore, &gear.bevel)?;
+            }
+            if with_pinion {
+                // Alone, the pinion takes the bore field; in a pair, the pinion bore.
+                let bore = if with_gear { pinion_bore } else { c.bore };
+                check_bevel_bore(bore, &pinion.bevel).map_err(|f| match f {
+                    Failure::Input(_, r) if with_gear => Failure::Input("pinion_bore", r),
+                    other => other,
+                })?;
+            }
+            let tag = format!("z{}:{} m{} E{}", h.gear_teeth, h.pinion_teeth, h.module, h.offset);
+            let hand = |right: bool| if right { "RH" } else { "LH" };
+            let mut wanted = Vec::new();
+            if with_gear {
+                wanted.push(format!("Hypoid gear {tag} {}", hand(!pinion_right)));
+            }
+            if with_pinion {
+                wanted.push(format!("Hypoid pinion {tag} {}", hand(pinion_right)));
+            }
+            let names = unique_names(host, &wanted)?;
+            let mut components = Vec::new();
+            let mut points = 0;
+            if with_gear {
+                let name = names[0].clone();
+                let part = begin_part(host, &name)?;
+                points = cone_gear(host, &c, &gear.bevel, &name, gear_twist.to_degrees(), c.bore)?;
+                end_part(host, &c, part, &name, Pitch::Circle(gear.bevel.pitch_radius()), -gear.bevel.back_offset(), Placement::ORIGIN)?;
+                components.push(name);
+            }
+            if with_pinion {
+                let name = names[names.len() - 1].clone();
+                host.progress(0.5, "pinion");
+                let part = begin_part(host, &name)?;
+                let bore = if with_gear { pinion_bore } else { c.bore };
+                let p = cone_gear(host, &c, &pinion.bevel, &name, pinion_twist.to_degrees(), bore)?;
+                points = points.max(p);
+                // In a pair, placed in mesh with the gear: axes crossing at 90°, offset apart.
+                let matrix = with_gear.then(|| frame_matrix(c.plane, &bevel_pair_frame(&gear.bevel, &pinion.bevel, h.offset, gear_twist, pinion_twist)));
+                end_part_moved(host, &c, part, &name, Pitch::Circle(pinion.bevel.pitch_radius()), -pinion.bevel.back_offset(), matrix)?;
+                components.push(name);
+            }
             host.progress(1.0, "done");
             let facts = |mm: &gear::HypoidMember| {
                 json!({
@@ -744,28 +842,36 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
                     "spiral_angle_deg": mm.spiral.to_degrees(),
                     "pitch_angle_deg": mm.bevel.pitch_angle().to_degrees(),
                     "pitch_diameter_mm": 2.0 * mm.bevel.pitch_radius(),
-                    "outside_diameter_mm": 2.0 * (mm.bevel.pitch_radius() + mm.bevel.module * mm.bevel.pitch_angle().cos()),
+                    "outside_diameter_mm": 2.0 * mm.bevel.outside_radius(),
                     "cone_distance_mm": mm.bevel.cone_distance(),
                     "axial_length_mm": mm.bevel.axial_length(),
                     "apex_distance_mm": mm.bevel.apex_distance(),
                 })
             };
-            Ok(json!({
-                "body": name,
-                "component": name,
-                "member": if build_pinion { "pinion" } else { "gear" },
-                "hand": if right { "right" } else { "left" },
-                "twist_deg": twist,
+            let mut out = json!({
+                "components": components,
+                "member": match (with_gear, with_pinion) { (true, true) => "pair", (true, false) => "gear", _ => "pinion" },
+                "pinion_hand": hand(pinion_right),
+                "gear_twist_deg": gear_twist.to_degrees(),
+                "pinion_twist_deg": pinion_twist.to_degrees(),
                 "offset_mm": h.offset,
                 "offset_angle_deg": h.offset_angle().to_degrees(),
-                "face_width_mm": m.bevel.face(),
+                "face_width_mm": gear.bevel.face(),
                 "ratio": f64::from(h.gear_teeth) / f64::from(h.pinion_teeth),
                 "gear": facts(&gear),
                 "pinion": facts(&pinion),
-                "profile_points": pts,
-                "mating_note": "run the entry again with the other member and the same inputs; the axes cross at 90 degrees, offset_mm apart, each apex about apex_distance_mm from its heel plane",
-                "approximation": "spiral bevel members sized by first-order hypoid rules (offset angle, pinion spiral angle, enlarged pinion); pitch cones are those of a bevel pair and the flanks are not machine-generated, so expect to tune backlash and placement",
-            }))
+                "profile_points": points,
+                "approximation": "spiral bevel members sized by first-order hypoid rules (offset angle, pinion spiral angle, enlarged pinion), with teeth swept and twisted from a Tredgold profile, not machine-generated flanks",
+            });
+            if with_gear && with_pinion {
+                out["mating_note"] = json!("the pinion is placed in mesh: axes crossing at 90 degrees, offset_mm apart, the pitch cones touching at mid-face");
+            } else {
+                out["mating_note"] = json!("build the pair (member: pair) to have both placed in mesh");
+            }
+            if h.spiral_angle > 0.0 || h.offset > 0.0 {
+                out["warnings"] = json!(["spiral teeth from this approximation overlap their mate's by around one module (up to 1.2): fine for showing a layout, not for gears that must run. With spiral angle 0 and offset 0 the pair has straight teeth, which mesh"]);
+            }
+            Ok(out)
         }
         Kind::Internal => {
             let module = num(params, "module", 2.0)?;
@@ -1118,15 +1224,16 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
 /// A cone gear: the heel profile swept towards the apex while it shrinks (and turns by
 /// `twist_deg`, for spiral teeth); then the bore, cut through this body only. Returns the
 /// profile's point count.
-/// A cone gear's bore must clear the toe's root too.
-fn check_bevel_bore(c: &Common, b: &BevelGear) -> Result<(), Failure> {
-    let root = b.pitch_radius() - 1.25 * b.module * b.pitch_angle().cos();
-    check_bore(c.bore, root * b.toe_scale())
+/// A cone gear's bore must clear the toe's root too (the section's smallest radius, shrunk).
+fn check_bevel_bore(bore: f64, b: &BevelGear) -> Result<(), Failure> {
+    let pts = b.profile().map_err(profile_err)?;
+    let root = pts.iter().map(|p| p[0].hypot(p[1])).fold(f64::MAX, f64::min);
+    check_bore(bore, root * b.toe_scale())
 }
 
-fn cone_gear(host: &mut dyn Host, c: &Common, b: &BevelGear, name: &str, twist_deg: f64) -> Result<usize, Failure> {
+fn cone_gear(host: &mut dyn Host, c: &Common, b: &BevelGear, name: &str, twist_deg: f64, bore: f64) -> Result<usize, Failure> {
     let pts = b.profile().map_err(profile_err)?;
-    check_bevel_bore(c, b)?;
+    check_bevel_bore(bore, b)?;
     let axis = format!("{name} axis");
     let len = b.axial_length();
     host.progress(0.1, "sketching heel profile");
@@ -1138,13 +1245,25 @@ fn cone_gear(host: &mut dyn Host, c: &Common, b: &BevelGear, name: &str, twist_d
         opts["twist"] = json!(deg(twist_deg));
     }
     sweep(host, name, &axis, "axis", name, true, opts)?;
-    if c.bore > 0.0 {
+    // Trim the heel to the back cone and the toe to the front cone: revolve both regions about
+    // a construction line on the gear axis, cutting this body only.
+    host.progress(0.6, "trimming to the back and front cones");
+    let trim = format!("{name} cones");
+    host.run("sketch.create", json!({"plane": path_plane(c.plane), "name": trim}))?;
+    host.run("sketch.line", json!({"points": [axis_point(c.plane, 0.0), axis_point(c.plane, len)], "construction": true, "ids": ["axis"]}))?;
+    for region in b.trims() {
+        let pts: Vec<Value> = region.iter().map(|p| meridian_point(c.plane, p[0], p[1])).collect();
+        host.run("sketch.line", json!({"points": pts, "closed": true}))?;
+    }
+    host.run("sketch.finish", json!({}))?;
+    host.run("solid.revolve", json!({"sketch": trim, "axis": "axis", "operation": "cut", "targets": [name]}))?;
+    if bore > 0.0 {
         host.progress(0.8, "boring");
-        let bore = format!("{name} bore");
-        host.run("sketch.create", json!({"plane": c.plane, "name": bore}))?;
-        host.run("sketch.circle.center", json!({"center": [0, 0], "diameter": c.bore}))?;
+        let sketch = format!("{name} bore");
+        host.run("sketch.create", json!({"plane": c.plane, "name": sketch}))?;
+        host.run("sketch.circle.center", json!({"center": [0, 0], "diameter": bore}))?;
         host.run("sketch.finish", json!({}))?;
-        host.run("solid.extrude", json!({"sketch": bore, "distance": round(len), "operation": "cut", "targets": [name]}))?;
+        host.run("solid.extrude", json!({"sketch": sketch, "distance": round(len), "operation": "cut", "targets": [name]}))?;
     }
     Ok(pts.len())
 }
@@ -1339,7 +1458,7 @@ mod tests {
     #[test]
     fn bevel_sweeps_towards_the_apex_and_bores_only_itself() {
         let mut h = Fake::default();
-        let out = build(&mut h, Kind::Bevel, &json!({"teeth": 20, "mate_teeth": 40, "bore": 8})).unwrap();
+        let out = build(&mut h, Kind::Bevel, &json!({"teeth": 20, "mate_teeth": 40, "bore": 8, "build": "gear"})).unwrap();
         strip(&mut h);
         assert_eq!(
             names(&h),
@@ -1347,18 +1466,25 @@ mod tests {
                 "sketch.create", "sketch.line", "sketch.finish",
                 "sketch.create", "sketch.line", "sketch.finish",
                 "solid.sweep",
+                // Trimmed to the back and front cones: an axis line, two regions, a revolve cut.
+                "sketch.create", "sketch.line", "sketch.line", "sketch.line", "sketch.finish", "solid.revolve",
                 "sketch.create", "sketch.circle.center", "sketch.finish", "solid.extrude",
             ]
         );
-        assert_eq!(h.0[6].1["scale"], json!("0.666667"));
+        let revolve = &h.0[12].1;
+        assert_eq!((revolve["operation"].clone(), revolve["axis"].clone(), revolve["targets"].clone()), (json!("cut"), json!("axis"), json!([out["body"].clone()])));
+        assert_eq!(h.0[8].1["construction"], json!(true));
+        // From the back face (at the heel's root circle) towards the apex.
+        let b = BevelGear { teeth: 20, mate_teeth: 40, module: 2.0, pressure_angle: 20.0, backlash: 0.0, flank_points: 8, face_width: 0.0 };
+        assert_eq!(h.0[6].1["scale"], json!(round(b.toe_scale()).to_string()));
         assert!(h.0[6].1.get("twist").is_none());
-        let cut = &h.0[10].1;
+        let cut = &h.0[16].1;
         assert_eq!((cut["operation"].clone(), cut["targets"].clone()), (json!("cut"), json!([out["body"].clone()])));
         assert!((out["pitch_angle_deg"].as_f64().unwrap() - 0.5f64.atan().to_degrees()).abs() < 1e-9);
         // The mate is the other half of the 90-degree pair.
         let mut h2 = Fake::default();
-        let mate = build(&mut h2, Kind::Bevel, &json!({"teeth": 40, "mate_teeth": 20})).unwrap();
-        strip(&mut h);
+        let mate = build(&mut h2, Kind::Bevel, &json!({"teeth": 40, "mate_teeth": 20, "build": "gear"})).unwrap();
+        strip(&mut h2);
         let sum = out["pitch_angle_deg"].as_f64().unwrap() + mate["pitch_angle_deg"].as_f64().unwrap();
         assert!((sum - 90.0).abs() < 1e-9);
         assert!((out["cone_distance_mm"].as_f64().unwrap() - mate["cone_distance_mm"].as_f64().unwrap()).abs() < 1e-9);
@@ -1454,14 +1580,18 @@ mod tests {
             let sweep = h.0.iter().find(|(c, _)| c == "solid.sweep").map(|(_, a)| a).unwrap();
             assert!(sweep.get("scale").is_some() && sweep.get("twist").is_some());
         }
-        assert_eq!((g["hand"].clone(), p["hand"].clone()), (json!("right"), json!("left")));
-        assert!(g["twist_deg"].as_f64().unwrap() > 0.0 && p["twist_deg"].as_f64().unwrap() < 0.0);
+        // Left-hand pinion (the default), so a right-hand gear: twists of opposite sign.
+        assert_eq!((g["pinion_hand"].clone(), p["pinion_hand"].clone()), (json!("LH"), json!("LH")));
+        let sweep_twist = |h: &Fake| h.0.iter().find(|(c, _)| c == "solid.sweep").and_then(|(_, a)| a["twist"].as_str().map(str::to_owned)).unwrap();
+        assert!(!sweep_twist(&hg).starts_with('-') && sweep_twist(&hp).starts_with('-'));
+        assert!(g["gear_twist_deg"].as_f64().unwrap() > 0.0 && g["pinion_twist_deg"].as_f64().unwrap() < 0.0);
         assert_eq!(g["pinion"], p["pinion"]);
+        assert_eq!((g["member"].clone(), p["member"].clone()), (json!("gear"), json!("pinion")));
         assert_eq!(names(&hg).last(), Some(&"solid.extrude"), "bore cut");
         assert!(p["pinion"]["spiral_angle_deg"].as_f64().unwrap() > p["gear"]["spiral_angle_deg"].as_f64().unwrap());
 
         let mut h = Fake::default();
-        assert!(build(&mut h, Kind::Hypoid, &json!({"member": "both"})).is_err());
+        assert!(build(&mut h, Kind::Hypoid, &json!({"member": "both"})).is_err(), "pair, gear or pinion");
         assert!(build(&mut h, Kind::Hypoid, &json!({"offset": 50})).is_err());
         assert!(h.0.is_empty());
     }
@@ -1652,7 +1782,7 @@ mod tests {
             build(&mut h, kind, &params_for(label, false)).unwrap();
             let parts = parts(&h);
             let expected = match kind {
-                Kind::Rack | Kind::Cycloidal | Kind::CycloidalDrive => 2,
+                Kind::Rack | Kind::Cycloidal | Kind::CycloidalDrive | Kind::Bevel | Kind::Hypoid => 2,
                 Kind::Planetary => 5,
                 _ => 1,
             };
@@ -1803,7 +1933,8 @@ mod tests {
         for (label, kind) in ALL {
             let mut h = Fake::default();
             build(&mut h, kind, &params_for(label, false)).unwrap();
-            assert!(h.0.iter().all(|(_, a)| a.get("construction").is_none()), "{label}");
+            // The only construction geometry: a cone gear's trim axis.
+            assert!(h.0.iter().all(|(_, a)| a.get("construction").is_none() || a["ids"] == json!(["axis"])), "{label}");
             assert!(h.0.iter().all(|(_, a)| !a["name"].as_str().is_some_and(|n| n.contains(" pitch "))), "{label}");
         }
     }
@@ -1838,7 +1969,7 @@ mod tests {
             }
             let expected = match kind {
                 Kind::Worm | Kind::CycloidalDrive => 0,
-                Kind::Rack | Kind::Cycloidal => 2,
+                Kind::Rack | Kind::Cycloidal | Kind::Bevel | Kind::Hypoid => 2,
                 Kind::Planetary => 5,
                 _ => 1,
             };
@@ -1860,12 +1991,14 @@ mod tests {
         assert!((r - 20.0 / 30f64.to_radians().cos()).abs() < 1e-5);
         // Planetary 12/18/48, m2: sun 12, planets 18, ring 48.
         assert_eq!(radius_of(Kind::Planetary, json!({"pitch_geometry": true})), [12.0, 18.0, 18.0, 18.0, 48.0]);
-        // Bevel: the heel pitch circle, on the heel plane itself.
-        assert_eq!(radius_of(Kind::Bevel, json!({"pitch_geometry": true, "teeth": 20})), [20.0]);
+        // Bevel 20:40: each gear's heel pitch circle (m z / 2), where the heel's pitch circle is:
+        // 1.25 m · sin δ above the back face, which sits at the heel's root circle.
+        assert_eq!(radius_of(Kind::Bevel, json!({"pitch_geometry": true, "teeth": 20, "mate_teeth": 40})), [20.0, 40.0]);
         let mut h = Fake::default();
-        build(&mut h, Kind::Bevel, &json!({"pitch_geometry": true})).unwrap();
-        let sk = h.0.iter().find(|(_, a)| a["name"].as_str().is_some_and(|n| n.ends_with(" pitch circle"))).unwrap();
-        assert!(sk.1.get("offset").is_none(), "bevel: at the heel");
+        build(&mut h, Kind::Bevel, &json!({"pitch_geometry": true, "teeth": 20, "mate_teeth": 40})).unwrap();
+        let offsets: Vec<f64> = h.0.iter().filter(|(_, a)| a["name"].as_str().is_some_and(|n| n.ends_with(" pitch circle"))).map(|(_, a)| a["offset"].as_f64().unwrap()).collect();
+        let d = 0.5f64.atan();
+        assert!((offsets[0] - 2.5 * d.sin()).abs() < 1e-6 && (offsets[1] - 2.5 * d.cos()).abs() < 1e-6, "{offsets:?}");
         let mut h = Fake::default();
         build(&mut h, Kind::Spur, &json!({"pitch_geometry": true, "thickness": 12})).unwrap();
         let sk = h.0.iter().find(|(_, a)| a["name"].as_str().is_some_and(|n| n.ends_with(" pitch circle"))).unwrap();
@@ -2172,6 +2305,47 @@ mod tests {
                 assert!(d.chars().all(|c| "MLCQAZ0123456789 .-".contains(c)), "{ty}: path data");
             }
         }
+    }
+
+    #[test]
+    fn a_bevel_mate_is_moved_exactly_to_its_pair_frame_on_every_plane() {
+        let g = BevelGear { teeth: 20, mate_teeth: 40, module: 2.0, pressure_angle: 20.0, backlash: 0.0, flank_points: 8, face_width: 0.0 };
+        let mate = BevelGear { teeth: 40, mate_teeth: 20, face_width: g.face(), ..g.clone() };
+        let frame = bevel_pair_frame(&g, &mate, 0.0, 0.0, 0.0);
+        for plane in ["XY", "XZ", "YZ"] {
+            let mut h = Fake::default();
+            let out = build(&mut h, Kind::Bevel, &json!({"teeth": 20, "mate_teeth": 40, "plane": plane})).unwrap();
+            assert_eq!(out["components"].as_array().unwrap().len(), 2);
+            let moves: Vec<&Value> = h.0.iter().filter(|(c, _)| c == "occurrence.move").map(|(_, a)| a).collect();
+            assert_eq!(moves.len(), 1, "only the mate moves");
+            assert_eq!(moves[0]["occurrence"], json!(202), "the mate's own placement");
+            let m: Vec<f64> = moves[0]["matrix"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+            // A point of the mate (sketch coords x, y, and z along the normal) lands where the
+            // frame puts it, read in the same plane's coordinates.
+            let [u, v, n] = plane_axes(plane);
+            for p in [[0.0, 0.0, 0.0], [12.0, -3.0, 5.0], [-7.0, 9.0, -2.0]] {
+                let local = [0, 1, 2].map(|i| p[0] * u[i] + p[1] * v[i] + p[2] * n[i]);
+                let w = [0, 1, 2].map(|i| m[4 * i] * local[0] + m[4 * i + 1] * local[1] + m[4 * i + 2] * local[2] + m[4 * i + 3]);
+                let got = [0, 1, 2].map(|k| [u, v, n][k].iter().zip(&w).map(|(a, b)| a * b).sum::<f64>());
+                let want = frame.apply(p);
+                for k in 0..3 {
+                    assert!((got[k] - want[k]).abs() < 1e-5, "{plane} {p:?}: {got:?} vs {want:?}");
+                }
+            }
+        }
+        // Only the gear: one component, nothing moved.
+        let mut h = Fake::default();
+        let out = build(&mut h, Kind::Bevel, &json!({"build": "gear"})).unwrap();
+        assert!(out.get("components").is_none() && h.0.iter().all(|(c, _)| c != "occurrence.move"));
+        // A hypoid pair: two components, the pinion moved; the warning for spiral teeth.
+        let mut h = Fake::default();
+        let out = build(&mut h, Kind::Hypoid, &json!({})).unwrap();
+        assert_eq!(out["components"].as_array().unwrap().len(), 2);
+        assert_eq!(h.0.iter().filter(|(c, _)| c == "occurrence.move").count(), 1);
+        assert!(out["warnings"][0].as_str().unwrap().contains("around one module"));
+        let mut h = Fake::default();
+        let out = build(&mut h, Kind::Hypoid, &json!({"spiral_angle": 0, "offset": 0})).unwrap();
+        assert!(out.get("warnings").is_none(), "straight teeth mesh: no warning");
     }
 }
 

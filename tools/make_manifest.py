@@ -7,7 +7,7 @@ Run from the repository root: python3 tools/make_manifest.py
 import json
 import pathlib
 
-VERSION = "0.13.0"
+VERSION = "0.14.0"
 
 TYPES = [
     ("spur", "Spur gear"),
@@ -87,8 +87,8 @@ props = {
     "mate_teeth": integer("Mating gear's teeth", only("bevel", "cycloidal"), 20, minimum=6, maximum=300),
     "pinion_teeth": integer("Pinion teeth", only("rack", "internal", "hypoid"), 16, minimum=0, maximum=300),
     "gear_teeth": integer("Ring gear teeth", only("hypoid"), 37, minimum=6, maximum=150),
-    "member": choice("Build", only("hypoid"), "gear", [("gear", "Ring gear"), ("pinion", "Pinion")]),
-    "build": choice("Build", only("cycloidal"), "both", [("both", "Gear and mate, in mesh"), ("gear", "This gear only")]),
+    "member": choice("Build", only("hypoid"), "pair", [("pair", "Ring gear and pinion, in mesh"), ("gear", "Ring gear only"), ("pinion", "Pinion only")]),
+    "build": choice("Build", only("bevel", "cycloidal"), "both", [("both", "Gear and mate, in mesh"), ("gear", "This gear only")]),
     "sun_teeth": integer("Sun teeth", only("planetary"), 12, minimum=6, maximum=150),
     "planet_teeth": integer("Planet teeth", only("planetary"), 18, minimum=6, maximum=150),
     "planets": integer("Planets", only("planetary"), 3, minimum=2, maximum=12),
@@ -102,8 +102,8 @@ props = {
     "rim": num("Rim (mm)", only("internal", "planetary"), exclusiveMinimum=0),
     "back": num("Bar depth below the teeth (mm)", only("rack"), exclusiveMinimum=0),
     "bore": num("Bore (mm, 0 = none)", only("spur", "helical", "herringbone", "bevel", "hypoid", "worm", "worm-wheel", "cycloidal"), 0, minimum=0),
-    "pinion_bore": num("Pinion bore (mm, 0 = none)", only("rack"), 0, minimum=0),
-    "mate_bore": num("Mate bore (mm, 0 = none)", only("cycloidal"), 0, minimum=0),
+    "pinion_bore": num("Pinion bore (mm, 0 = none)", only("rack", "hypoid"), 0, minimum=0),
+    "mate_bore": num("Mate bore (mm, 0 = none)", only("bevel", "cycloidal"), 0, minimum=0),
     "sun_bore": num("Sun bore (mm, 0 = none)", only("planetary"), 0, minimum=0),
     "planet_bore": num("Planet bore (mm, 0 = none)", only("planetary"), 0, minimum=0),
 
@@ -171,7 +171,7 @@ manifest = {
         "commands": sorted([
             "component.activate", "component.create", "document.inspect", "occurrence.move",
             "sketch.circle.center", "sketch.create", "sketch.finish", "sketch.line",
-            "solid.extrude", "solid.loft", "solid.sweep",
+            "solid.extrude", "solid.loft", "solid.revolve", "solid.sweep",
         ]),
         "limits": {"fuel": 200000000, "memory_mib": 32, "deadline_ms": 15000},
         "entries": [{
