@@ -451,9 +451,14 @@ What was checked: the generated pinion turned through a whole revolution against
 as built (331 positions the generator never sampled, the loft's in-between points included) has
 no point inside it, for spiral angles 0–35° and offsets 0–12 mm, either hand; turned on its own,
 it meets the ring gear after 0.12–0.17 mm of play with 0.1 mm backlash; and its teeth reach their
-tip cone.
+tip cone. Then in SolidCraft 0.55.0's own engine (`engine-check/`: the plugin run in its runtime on
+a real session, the pair turned through the mesh, SolidCraft's exact `inspect.clearance` between
+the bodies), for the default pair, a right-hand pinion at 35° and 12 mm, and spiral 0 with no
+offset: 0 mm³ of overlap at every position, and an overlap as soon as the pinion is turned
+0.3–0.4 mm against the ring gear.
 
-Generating takes about a second; a pair is about 75 commands. If the plugin stops with "the ring
+Generating takes about a second; a pair is about 75 commands, and SolidCraft took 35–55 s to
+build one in that check (the loft, the tooth-space pattern and the cone trims take the time). If the plugin stops with "the ring
 gear cuts into the pinion's body", the pinion is too small for the gear at that offset and
 spiral angle: use a smaller offset or spiral angle, or more pinion teeth.
 
