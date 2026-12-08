@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draws bevel and hypoid pairs as the plugin builds and places them, for checking by eye.
+"""Draws straight bevel pairs as the plugin builds and places them, for checking by eye.
 Needs matplotlib. Run from the repository root: python3 tools/preview_pair.py <out.png>"""
 import json, subprocess, sys
 import matplotlib
@@ -23,8 +23,8 @@ def draw(ax, rings, colour):
                 faces.append([q[:3] for q in quad])
     ax.add_collection3d(Poly3DCollection(faces, facecolors=colour, edgecolor="none", alpha=1.0, shade=True))
 
-cases = [("Bevel pair 20:40 (straight teeth)", pair("bevel", "20", "40")),
-         ("Hypoid pair 37:11, spiral 30°, offset 8 mm", pair("hypoid", "37", "11", "30", "8"))]
+cases = [("Bevel pair 20:40", pair("bevel", "20", "40")),
+         ("Bevel pair 12:36", pair("bevel", "12", "36"))]
 fig = plt.figure(figsize=(12, 5.6), dpi=110)
 for i, (title, p) in enumerate(cases):
     ax = fig.add_subplot(1, 2, i + 1, projection="3d")

@@ -1,7 +1,7 @@
-//! Prints a bevel or hypoid pair as SolidCraft sweeps it (stations of each member's section, in
-//! the gear's frame) for tools/preview_pair.py:
-//! `cargo run --example pair_mesh_json -- bevel 20 40` or `-- hypoid 37 11 30 8`
-use gears::gear::{bevel_pair_frame, BevelGear, Frame, Hypoid};
+//! Prints a straight bevel pair as SolidCraft sweeps it (stations of each member's section, in
+//! the gear's frame) for tools/preview_pair.py: `cargo run --example pair_mesh_json -- bevel 20 40`.
+//! (Hypoid pinions are generated, see src/generate.rs; tools/preview_pair.py does not draw them.)
+use gears::gear::{bevel_pair_frame, BevelGear, Frame};
 
 fn stations(b: &BevelGear, twist: f64, frame: Option<&Frame>, steps: usize) -> String {
     let section = b.profile().expect("valid gear");
@@ -30,14 +30,7 @@ fn stations(b: &BevelGear, twist: f64, frame: Option<&Frame>, steps: usize) -> S
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let n = |i: usize, d: f64| a.get(i).and_then(|x| x.parse().ok()).unwrap_or(d);
-    if a.first().map(String::as_str) == Some("hypoid") {
-        let h = Hypoid { gear_teeth: n(1, 37.0) as u32, pinion_teeth: n(2, 11.0) as u32, module: 2.0, pressure_angle: 20.0,
-            spiral_angle: n(3, 30.0), offset: n(4, 8.0), backlash: 0.1, flank_points: 6, face_width: 0.0 };
-        let (g, p) = h.members().expect("valid pair");
-        let (gt, pt) = (g.twist, -p.twist);
-        let fr = bevel_pair_frame(&g.bevel, &p.bevel, h.offset, gt, pt);
-        println!("{{\"gear\":{},\"mate\":{}}}", stations(&g.bevel, gt, None, 16), stations(&p.bevel, pt, Some(&fr), 16));
-    } else {
+    {
         let g = BevelGear { teeth: n(1, 20.0) as u32, mate_teeth: n(2, 40.0) as u32, module: 2.0, pressure_angle: 20.0, backlash: 0.1, flank_points: 6, face_width: 0.0 };
         let m = BevelGear { teeth: g.mate_teeth, mate_teeth: g.teeth, face_width: g.face(), ..g.clone() };
         let fr = bevel_pair_frame(&g, &m, 0.0, 0.0, 0.0);
