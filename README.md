@@ -20,7 +20,7 @@ plugin needs no file, network or settings access.
 | Planetary set | `planetary` | A sun, its planets and a ring, each in its own component, all placed in mesh |
 | Rack and pinion | `rack` | A straight rack, extruded, plus (optionally) a spur pinion extruded in mesh with it |
 | Bevel gear | `bevel` | The heel profile, swept towards the cone apex while it shrinks; the bore is cut after |
-| Hypoid gear | `hypoid` | One member of a hypoid pair: the heel profile swept towards the apex while it shrinks and twists (an approximation, see below) |
+| Hypoid gear | `hypoid` | A ring gear with face-milled (Formate) tooth spaces and the pinion generated from it, placed in mesh |
 | Worm | `worm` | The worm's section square to its axis, swept with one turn per lead; long worms in joined sections |
 | Worm wheel | `worm-wheel` | A helical gear that meshes with a `worm` |
 | Cycloidal gear | `cycloidal` | A gear with cycloidal (clock-style) teeth, and optionally its mate, extruded in mesh |
@@ -34,13 +34,13 @@ versions cannot draw it. On SolidCraft 0.43.0–0.45.x, use
 [Gears 0.11.1](https://github.com/bbonsen/solidcraftGearsPlugin/tree/0.11.1-last-for-0.43),
 which has one command per type. (SolidCraft 0.42.0 crashes on Run with any version.)
 
-Download `gears-0.14.0.zip` from the
+Download `gears-0.15.0.zip` from the
 [latest release](https://github.com/bbonsen/solidcraftGearsPlugin/releases/latest). In SolidCraft
 (desktop), open **Preferences > Plugins > Install plugin…** and pick it. (Take the zip named
 `gears-…zip`, not GitHub's "Source code" archives.) It asks for no permissions. You can also install it from a script:
 
 ```json
-[{"command":"plugin.install","params":{"path":"gears-0.14.0.zip"}}]
+[{"command":"plugin.install","params":{"path":"gears-0.15.0.zip"}}]
 ```
 
 To upgrade an earlier version by script, add `"replace": true`. In Preferences, remove the old version first if installing over it is refused.
@@ -398,11 +398,12 @@ tooth. The rack and the pinion are components of their own. One pinion turn move
 π × module × pinion teeth.
 Any spur gear of type `spur` with the same module and pressure angle meshes with the rack.
 
-## Hypoid gears (type `hypoid`, an approximation)
+## Hypoid gears (type `hypoid`)
 
 A hypoid pair is a spiral bevel pair whose pinion axis is offset from the gear's, so the shafts
 cross without meeting. By default the command builds the pair: the ring gear and the pinion, each
-in its own component, placed in mesh.
+in its own component, placed in mesh. The pinion is generated from the ring gear, so the two
+mesh: they do not overlap in any position, and they touch with the backlash you set.
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -410,37 +411,51 @@ in its own component, placed in mesh.
 | `gear_teeth` | 37 | Ring gear teeth |
 | `pinion_teeth` | 11 | Pinion teeth (not more than the gear's) |
 | `module` | 2 | The gear's module at the heel |
-| `pressure_angle` | 20 | Normal pressure angle |
-| `spiral_angle` | 30 | The gear's spiral angle, 0–45 degrees |
+| `pressure_angle` | 20 | Normal pressure angle: the cutter's blade angle |
+| `spiral_angle` | 30 | The ring gear's spiral angle at mid-face, 0–45 degrees. 0 gives curved teeth with no spiral angle in the middle (Zerol) |
 | `offset` | 8 | Distance between the axes, mm, up to a quarter of the gear's pitch diameter. 0 gives a spiral bevel pair |
 | `hand` | left | The pinion's hand; the gear takes the other |
 | `face_width` | 0 | Tooth length along the cone, mm. 0 means 0.3 × the gear's cone distance |
 | `pinion_bore` | 0 | The pinion's bore in a pair, mm (`bore` is the ring gear's, or the single member's) |
 
-`bore`, `backlash` (normal), `plane` and `flank_points` work as for `spur`.
+`bore`, `backlash` and `plane` work as for `spur` (`flank_points` is not used: the blades are
+straight and the pinion is sampled at a fixed fineness). `backlash` (normal) is taken off each
+member: the ring gear's tooth spaces are that much wider, the pinion's teeth that much
+thinner.
 
-How the pair is sized (the usual first-order rules):
+**Sizing** follows the usual first-order rules:
 
 - offset angle ε: sin ε = offset / gear pitch radius
-- pinion spiral angle = gear spiral angle + ε
+- pinion spiral angle = gear spiral angle + ε (the offset goes to the side that makes it larger,
+  as in real hypoid pairs: a larger, stronger pinion)
 - both members share the normal module, so the pinion's heel module is
-  module × cos(gear spiral) / cos(pinion spiral): the offset makes the pinion larger
+  module × cos(gear spiral) / cos(pinion spiral)
 - pitch cone angles as for a bevel pair with the same tooth counts
 
-Each member is built like a `bevel` gear (whole teeth, trimmed to the back and front cones), but
-the sweep also twists, so the teeth cross the mean cone at the member's spiral angle. In a pair,
-the pinion's axis crosses the ring gear's at 90°, `offset` away; it is slid along its axis until
-the two pitch cones' mid-face points meet, and turned so a tooth space faces the gear's tooth
-there, allowing for each member's twist.
+**The ring gear** is cut the way Gleason's Formate ring gears are: each tooth space is the path
+of a face-mill cutter, a ring of straight-sided blades (at the pressure angle) turning about an
+axis square to the root cone. The plugin turns the blank (back cone, face cone, front cone),
+revolves the blades' section about the cutter's axis to cut one tooth space, and patterns that
+cut round the gear. The slot is half the mean normal pitch wide at the pitch cone, and the
+cutter's radius is 0.9 × the cone distance, so the spiral angle grows from toe to heel.
 
-**Spiral teeth do not truly mesh.** Real spiral and hypoid flanks come from a cutting machine's
-generating motion. Here each tooth is a Tredgold outline swept with a twist about its own axis,
-which keeps the right spiral angle on the pitch cone but not across the tooth depth, and not the
-flank shape the mate needs. Sampled along the whole face, the two members' teeth overlap by around
-one module (0.85–1.16 × module for spiral angles 5–40° and offsets 4–12 mm). So a spiral or hypoid
-pair is right for a layout or a visual model, not for gears that must run; the command says so in
-its reply. With `spiral_angle` 0 and `offset` 0 the pair has straight teeth, which do mesh, and a
-straight bevel pair (`bevel`) is the type to use for printed gears.
+**The pinion** is generated from that ring gear, as a hypoid generator cuts one: the ring gear is
+rolled through the pinion blank in mesh (the pinion turning gear teeth / pinion teeth times as
+fast), and wherever it passes, material goes. For the root and tip clearance the rolling gear is a
+quarter module taller and its tooth spaces a quarter module shallower. The plugin works this out
+in 15 sections square to the pinion's axis, 48 directions per tooth each, and lofts them; the
+pinion is then trimmed to its back and front cones. In a pair, it is placed exactly where it
+was generated.
+
+What was checked: the generated pinion turned through a whole revolution against the ring gear
+as built (331 positions the generator never sampled, the loft's in-between points included) has
+no point inside it, for spiral angles 0–35° and offsets 0–12 mm, either hand; turned on its own,
+it meets the ring gear after 0.12–0.17 mm of play with 0.1 mm backlash; and its teeth reach their
+tip cone.
+
+Generating takes about a second; a pair is about 75 commands. If the plugin stops with "the ring
+gear cuts into the pinion's body", the pinion is too small for the gear at that offset and
+spiral angle: use a smaller offset or spiral angle, or more pinion teeth.
 
 ## Geometry
 
@@ -463,7 +478,7 @@ would differ near the root.
 ```bash
 rustup target add wasm32-unknown-unknown
 cargo install wasm-tools
-./build.sh          # tests, builds the component, writes gears-0.14.0.zip
+./build.sh          # tests, builds the component, writes gears-0.15.0.zip
 ```
 
 `host-check/` runs the packaged component inside SolidCraft's real runtime crate

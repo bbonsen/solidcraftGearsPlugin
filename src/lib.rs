@@ -3,7 +3,9 @@
 //! sketches, extrudes and sweeps, so the result is an ordinary editable feature.
 
 pub mod gear;
+pub mod generate;
 
+use generate::{generate_pinion, offset_side, Cutter, Fineness, Formate, Generated};
 use gear::{bevel_pair_frame, BevelGear, CycloidalDrive, CycloidalGear, Frame, Hypoid, InternalGear, Mods, Placement, Planetary, Rack, SpurGear, Worm};
 use serde_json::{json, Value};
 use std::f64::consts::PI;
@@ -788,9 +790,8 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
                 _ => return Err(Failure::Input("hand", "must be right or left".into())),
             };
             let (gear, pinion) = h.members().map_err(profile_err)?;
-            let sign = |right: bool| if right { 1.0 } else { -1.0 };
-            // Signed twists (radians): right hand turns positive towards the apex.
-            let (gear_twist, pinion_twist) = (gear.twist * sign(!pinion_right), pinion.twist * sign(pinion_right));
+            let gear_right = !pinion_right;
+            let formate = Formate::new(&gear.bevel, gear.spiral, h.pressure_angle.to_radians(), gear_right).map_err(profile_err)?;
             let pinion_bore = num(params, "pinion_bore", 0.0)?;
             if with_gear {
                 check_bevel_bore(c.bore, &gear.bevel)?;
@@ -803,11 +804,21 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
                     other => other,
                 })?;
             }
+            // The pinion's axis crosses the gear's at 90 degrees, offset to the side that suits
+            // the hand; the pinion is generated in that place.
+            let frame = bevel_pair_frame(&gear.bevel, &pinion.bevel, h.offset * offset_side(gear_right), 0.0, 0.0);
+            let made = if with_pinion {
+                host.progress(0.05, "generating the pinion from the ring gear");
+                let cutter = Cutter { gear: &formate, backlash: c.backlash, extend: 0.3 * gear.bevel.face() };
+                Some(generate_pinion(&cutter, h.gear_teeth, &pinion.bevel, &frame, Fineness::PLUGIN).map_err(profile_err)?)
+            } else {
+                None
+            };
             let tag = format!("z{}:{} m{} E{}", h.gear_teeth, h.pinion_teeth, h.module, h.offset);
             let hand = |right: bool| if right { "RH" } else { "LH" };
             let mut wanted = Vec::new();
             if with_gear {
-                wanted.push(format!("Hypoid gear {tag} {}", hand(!pinion_right)));
+                wanted.push(format!("Hypoid gear {tag} {}", hand(gear_right)));
             }
             if with_pinion {
                 wanted.push(format!("Hypoid pinion {tag} {}", hand(pinion_right)));
@@ -818,19 +829,17 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
             if with_gear {
                 let name = names[0].clone();
                 let part = begin_part(host, &name)?;
-                points = cone_gear(host, &c, &gear.bevel, &name, gear_twist.to_degrees(), c.bore)?;
+                formate_gear(host, &c, &formate, &name, c.bore, c.backlash)?;
                 end_part(host, &c, part, &name, Pitch::Circle(gear.bevel.pitch_radius()), -gear.bevel.back_offset(), Placement::ORIGIN)?;
                 components.push(name);
             }
-            if with_pinion {
+            if let Some(made) = &made {
                 let name = names[names.len() - 1].clone();
-                host.progress(0.5, "pinion");
                 let part = begin_part(host, &name)?;
                 let bore = if with_gear { pinion_bore } else { c.bore };
-                let p = cone_gear(host, &c, &pinion.bevel, &name, pinion_twist.to_degrees(), bore)?;
-                points = points.max(p);
-                // In a pair, placed in mesh with the gear: axes crossing at 90°, offset apart.
-                let matrix = with_gear.then(|| frame_matrix(c.plane, &bevel_pair_frame(&gear.bevel, &pinion.bevel, h.offset, gear_twist, pinion_twist)));
+                points = generated_pinion(host, &c, &pinion.bevel, made, &name, bore)?;
+                // In a pair, placed in mesh with the gear: where it was generated.
+                let matrix = with_gear.then(|| frame_matrix(c.plane, &frame));
                 end_part_moved(host, &c, part, &name, Pitch::Circle(pinion.bevel.pitch_radius()), -pinion.bevel.back_offset(), matrix)?;
                 components.push(name);
             }
@@ -852,24 +861,25 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
                 "components": components,
                 "member": match (with_gear, with_pinion) { (true, true) => "pair", (true, false) => "gear", _ => "pinion" },
                 "pinion_hand": hand(pinion_right),
-                "gear_twist_deg": gear_twist.to_degrees(),
-                "pinion_twist_deg": pinion_twist.to_degrees(),
+                "gear_hand": hand(gear_right),
                 "offset_mm": h.offset,
                 "offset_angle_deg": h.offset_angle().to_degrees(),
                 "face_width_mm": gear.bevel.face(),
                 "ratio": f64::from(h.gear_teeth) / f64::from(h.pinion_teeth),
                 "gear": facts(&gear),
                 "pinion": facts(&pinion),
+                "cutter_radius_mm": formate.cutter_radius,
+                "cutter_point_width_mm": formate.point_width,
+                "pinion_sections": made.as_ref().map_or(0, |m| m.sections.len()),
                 "profile_points": points,
-                "approximation": "spiral bevel members sized by first-order hypoid rules (offset angle, pinion spiral angle, enlarged pinion), with teeth swept and twisted from a Tredgold profile, not machine-generated flanks",
+                "method": "ring gear: Formate tooth spaces, each the revolve of a face-mill cutter's straight-sided blades, patterned; pinion: generated from that ring gear by rolling it through the pinion blank in mesh, and lofted through the generated sections",
             });
             if with_gear && with_pinion {
-                out["mating_note"] = json!("the pinion is placed in mesh: axes crossing at 90 degrees, offset_mm apart, the pitch cones touching at mid-face");
-            } else {
+                out["mating_note"] = json!("the pinion is placed in mesh where it was generated: axes crossing at 90 degrees, offset_mm apart");
+            } else if with_gear {
                 out["mating_note"] = json!("build the pair (member: pair) to have both placed in mesh");
-            }
-            if h.spiral_angle > 0.0 || h.offset > 0.0 {
-                out["warnings"] = json!(["spiral teeth from this approximation overlap their mate's by around one module (up to 1.2): fine for showing a layout, not for gears that must run. With spiral angle 0 and offset 0 the pair has straight teeth, which mesh"]);
+            } else {
+                out["mating_note"] = json!("generated against the ring gear of these settings; build that gear with the same settings (member: gear) to mate it");
             }
             Ok(out)
         }
@@ -1245,9 +1255,15 @@ fn cone_gear(host: &mut dyn Host, c: &Common, b: &BevelGear, name: &str, twist_d
         opts["twist"] = json!(deg(twist_deg));
     }
     sweep(host, name, &axis, "axis", name, true, opts)?;
-    // Trim the heel to the back cone and the toe to the front cone: revolve both regions about
-    // a construction line on the gear axis, cutting this body only.
-    host.progress(0.6, "trimming to the back and front cones");
+    trim_and_bore(host, c, b, name, bore)?;
+    Ok(pts.len())
+}
+
+/// Trims a cone gear's heel to the back cone and its toe to the front cone (revolving both
+/// regions about a construction line on the gear axis, cutting this body only), then bores it.
+fn trim_and_bore(host: &mut dyn Host, c: &Common, b: &BevelGear, name: &str, bore: f64) -> Result<(), Failure> {
+    let len = b.axial_length();
+    host.progress(0.7, "trimming to the back and front cones");
     let trim = format!("{name} cones");
     host.run("sketch.create", json!({"plane": path_plane(c.plane), "name": trim}))?;
     host.run("sketch.line", json!({"points": [axis_point(c.plane, 0.0), axis_point(c.plane, len)], "construction": true, "ids": ["axis"]}))?;
@@ -1257,15 +1273,90 @@ fn cone_gear(host: &mut dyn Host, c: &Common, b: &BevelGear, name: &str, twist_d
     }
     host.run("sketch.finish", json!({}))?;
     host.run("solid.revolve", json!({"sketch": trim, "axis": "axis", "operation": "cut", "targets": [name]}))?;
+    bore_through(host, c, name, len, bore)
+}
+
+fn bore_through(host: &mut dyn Host, c: &Common, name: &str, len: f64, bore: f64) -> Result<(), Failure> {
     if bore > 0.0 {
-        host.progress(0.8, "boring");
+        host.progress(0.9, "boring");
         let sketch = format!("{name} bore");
         host.run("sketch.create", json!({"plane": c.plane, "name": sketch}))?;
         host.run("sketch.circle.center", json!({"center": [0, 0], "diameter": bore}))?;
         host.run("sketch.finish", json!({}))?;
         host.run("solid.extrude", json!({"sketch": sketch, "distance": round(len), "operation": "cut", "targets": [name]}))?;
     }
-    Ok(pts.len())
+    Ok(())
+}
+
+/// A point or direction of a part's own frame (x, y in its sketch plane, z along the normal) in
+/// its component's coordinates.
+fn in_component(plane: &str, p: [f64; 3]) -> [f64; 3] {
+    let b = plane_axes(plane);
+    [0, 1, 2].map(|i| p[0] * b[0][i] + p[1] * b[1][i] + p[2] * b[2][i])
+}
+
+fn rounded3(p: [f64; 3]) -> Value {
+    json!([round(p[0]), round(p[1]), round(p[2])])
+}
+
+/// A hypoid ring gear with Formate tooth spaces: the blank turned from its meridian, one tooth
+/// space cut by revolving the cutter's blade section about the cutter's axis (`backlash` mm
+/// wider than the slot), and that cut patterned round the gear.
+fn formate_gear(host: &mut dyn Host, c: &Common, f: &Formate, name: &str, bore: f64, backlash: f64) -> Result<(), Failure> {
+    let b = &f.gear;
+    check_bevel_bore(bore, b)?;
+    let len = b.axial_length();
+    host.progress(0.1, "turning the blank");
+    host.run("sketch.create", json!({"plane": path_plane(c.plane), "name": name}))?;
+    host.run("sketch.line", json!({"points": [axis_point(c.plane, 0.0), axis_point(c.plane, len)], "construction": true, "ids": ["axis"]}))?;
+    let blank: Vec<Value> = f.blank().iter().map(|p| meridian_point(c.plane, p[0], p[1])).collect();
+    host.run("sketch.line", json!({"points": blank, "closed": true}))?;
+    host.run("sketch.finish", json!({}))?;
+    host.run("solid.revolve", json!({"sketch": name, "axis": "axis", "operation": "new", "body_name": name}))?;
+    host.progress(0.3, "cutting a tooth space");
+    let space = format!("{name} tooth space");
+    let plane = json!({
+        "origin": rounded3(in_component(c.plane, f.centre)),
+        "x_dir": rounded3(in_component(c.plane, f.towards)),
+        "y_dir": rounded3(in_component(c.plane, f.axis)),
+    });
+    host.run("sketch.create", json!({"plane": plane, "frame": "component", "name": space}))?;
+    let h = f.blade_height;
+    host.run("sketch.line", json!({"points": [[0.0, round(-h)], [0.0, round(2.0 * h)]], "construction": true, "ids": ["cutter"]}))?;
+    let slot: Vec<Value> = f.slot(backlash).iter().map(|p| json!([round(p[0]), round(p[1])])).collect();
+    host.run("sketch.line", json!({"points": slot, "closed": true}))?;
+    host.run("sketch.finish", json!({}))?;
+    host.run(
+        "solid.revolve",
+        json!({"sketch": space, "axis": "cutter", "angle": deg((2.0 * f.half_sweep).to_degrees()), "direction": "symmetric", "operation": "cut", "targets": [name], "name": space}),
+    )?;
+    host.progress(0.5, "patterning the tooth spaces");
+    let normal = in_component(c.plane, [0.0, 0.0, 1.0]);
+    host.run("solid.pattern.circular", json!({"features": [space], "axis": {"origin": [0.0, 0.0, 0.0], "dir": rounded3(normal)}, "count": b.teeth}))?;
+    bore_through(host, c, name, len, bore)
+}
+
+/// A pinion generated from its ring gear: its sections lofted, trimmed to its cones and bored.
+fn generated_pinion(host: &mut dyn Host, c: &Common, b: &BevelGear, made: &Generated, name: &str, bore: f64) -> Result<usize, Failure> {
+    check_bevel_bore(bore, b)?;
+    host.progress(0.6, "sketching the generated sections");
+    let mut sections = Vec::with_capacity(made.sections.len());
+    for (k, (z, pts)) in made.heights.iter().zip(&made.sections).enumerate() {
+        let sketch = format!("{name} section {}", k + 1);
+        let mut args = json!({"plane": c.plane, "name": sketch});
+        if *z != 0.0 {
+            args["offset"] = json!(round(*z));
+        }
+        host.run("sketch.create", args)?;
+        let pts: Vec<Value> = pts.iter().map(|p| json!([round(p[0]), round(p[1])])).collect();
+        host.run("sketch.line", json!({"points": pts, "closed": true}))?;
+        host.run("sketch.finish", json!({}))?;
+        sections.push(json!({"sketch": sketch}));
+    }
+    host.progress(0.65, "lofting the pinion");
+    host.run("solid.loft", json!({"sections": sections, "operation": "new", "body_name": name}))?;
+    trim_and_bore(host, c, b, name, bore)?;
+    Ok(made.sections[0].len())
 }
 
 fn worm(params: &Value, c: &Common) -> Result<Worm, Failure> {
@@ -1569,26 +1660,45 @@ mod tests {
     }
 
     #[test]
-    fn hypoid_members_are_twisted_cone_sweeps_of_opposite_hand() {
+    fn a_hypoid_gear_is_a_formate_blank_and_its_pinion_a_generated_loft() {
         let mut hg = Fake::default();
         let g = build(&mut hg, Kind::Hypoid, &json!({"member": "gear", "bore": 10})).unwrap();
         strip(&mut hg);
+        // The blank turned, one tooth space revolved out about the cutter's axis, patterned.
+        let revolves: Vec<&Value> = hg.0.iter().filter(|(c, _)| c == "solid.revolve").map(|(_, a)| a).collect();
+        assert_eq!(revolves.len(), 2);
+        assert_eq!((revolves[0]["operation"].clone(), revolves[1]["operation"].clone()), (json!("new"), json!("cut")));
+        assert_eq!(revolves[1]["direction"], json!("symmetric"));
+        assert_eq!(revolves[1]["axis"], json!("cutter"));
+        let space = hg.0.iter().find(|(c, a)| c == "sketch.create" && a["name"] == revolves[1]["sketch"]).map(|(_, a)| a).unwrap();
+        assert_eq!(space["frame"], json!("component"));
+        for k in ["origin", "x_dir", "y_dir"] {
+            assert_eq!(space["plane"][k].as_array().unwrap().len(), 3, "{k}");
+        }
+        let pattern = hg.0.iter().find(|(c, _)| c == "solid.pattern.circular").map(|(_, a)| a).unwrap();
+        assert_eq!(pattern["count"], json!(37));
+        assert_eq!(pattern["features"], json!([revolves[1]["name"]]));
+        assert_eq!(pattern["axis"]["dir"], json!([0.0, 0.0, 1.0]));
+        assert_eq!(names(&hg).last(), Some(&"solid.extrude"), "bore cut");
+        assert!(hg.0.iter().all(|(c, _)| c != "solid.sweep"));
+
         let mut hp = Fake::default();
         let p = build(&mut hp, Kind::Hypoid, &json!({"member": "pinion"})).unwrap();
         strip(&mut hp);
-        for h in [&hg, &hp] {
-            let sweep = h.0.iter().find(|(c, _)| c == "solid.sweep").map(|(_, a)| a).unwrap();
-            assert!(sweep.get("scale").is_some() && sweep.get("twist").is_some());
-        }
-        // Left-hand pinion (the default), so a right-hand gear: twists of opposite sign.
-        assert_eq!((g["pinion_hand"].clone(), p["pinion_hand"].clone()), (json!("LH"), json!("LH")));
-        let sweep_twist = |h: &Fake| h.0.iter().find(|(c, _)| c == "solid.sweep").and_then(|(_, a)| a["twist"].as_str().map(str::to_owned)).unwrap();
-        assert!(!sweep_twist(&hg).starts_with('-') && sweep_twist(&hp).starts_with('-'));
-        assert!(g["gear_twist_deg"].as_f64().unwrap() > 0.0 && g["pinion_twist_deg"].as_f64().unwrap() < 0.0);
+        let loft = hp.0.iter().find(|(c, _)| c == "solid.loft").map(|(_, a)| a).unwrap();
+        let sections = loft["sections"].as_array().unwrap();
+        assert_eq!(sections.len(), 15);
+        assert_eq!(p["pinion_sections"], json!(15));
+        // Every section is a closed outline of the same number of points, 11 teeth of 48.
+        let outlines = sketch_lines(&hp.0);
+        assert_eq!(outlines.len(), 15 + 2, "the sections and the two cone trims");
+        assert!(outlines[..15].iter().all(|o| o.len() == 11 * 48));
+        // Left-hand pinion (the default), so a right-hand gear.
+        assert_eq!((g["gear_hand"].clone(), p["pinion_hand"].clone()), (json!("RH"), json!("LH")));
         assert_eq!(g["pinion"], p["pinion"]);
         assert_eq!((g["member"].clone(), p["member"].clone()), (json!("gear"), json!("pinion")));
-        assert_eq!(names(&hg).last(), Some(&"solid.extrude"), "bore cut");
         assert!(p["pinion"]["spiral_angle_deg"].as_f64().unwrap() > p["gear"]["spiral_angle_deg"].as_f64().unwrap());
+        assert!(g.get("warnings").is_none() && p.get("warnings").is_none());
 
         let mut h = Fake::default();
         assert!(build(&mut h, Kind::Hypoid, &json!({"member": "both"})).is_err(), "pair, gear or pinion");
@@ -1933,8 +2043,8 @@ mod tests {
         for (label, kind) in ALL {
             let mut h = Fake::default();
             build(&mut h, kind, &params_for(label, false)).unwrap();
-            // The only construction geometry: a cone gear's trim axis.
-            assert!(h.0.iter().all(|(_, a)| a.get("construction").is_none() || a["ids"] == json!(["axis"])), "{label}");
+            // The only construction geometry: a cone gear's trim axis and a cutter's axis.
+            assert!(h.0.iter().all(|(_, a)| a.get("construction").is_none() || a["ids"] == json!(["axis"]) || a["ids"] == json!(["cutter"])), "{label}");
             assert!(h.0.iter().all(|(_, a)| !a["name"].as_str().is_some_and(|n| n.contains(" pitch "))), "{label}");
         }
     }
@@ -2337,15 +2447,12 @@ mod tests {
         let mut h = Fake::default();
         let out = build(&mut h, Kind::Bevel, &json!({"build": "gear"})).unwrap();
         assert!(out.get("components").is_none() && h.0.iter().all(|(c, _)| c != "occurrence.move"));
-        // A hypoid pair: two components, the pinion moved; the warning for spiral teeth.
+        // A hypoid pair: two components, the pinion moved where it was generated.
         let mut h = Fake::default();
         let out = build(&mut h, Kind::Hypoid, &json!({})).unwrap();
         assert_eq!(out["components"].as_array().unwrap().len(), 2);
         assert_eq!(h.0.iter().filter(|(c, _)| c == "occurrence.move").count(), 1);
-        assert!(out["warnings"][0].as_str().unwrap().contains("around one module"));
-        let mut h = Fake::default();
-        let out = build(&mut h, Kind::Hypoid, &json!({"spiral_angle": 0, "offset": 0})).unwrap();
-        assert!(out.get("warnings").is_none(), "straight teeth mesh: no warning");
+        assert!(out.get("warnings").is_none());
     }
 }
 

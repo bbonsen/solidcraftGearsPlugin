@@ -1,3 +1,5 @@
 target/
 host-check/target/
 host-check/Cargo.lock
+engine-check/target/
+engine-check/Cargo.lock

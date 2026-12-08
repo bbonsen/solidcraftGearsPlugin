@@ -1,0 +1,22 @@
+[package]
+name = "engine-check"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+solidcraft-engine = { path = "../../solidcraft/crates/engine" }
+craft-plugin = { path = "../../solidcraft/crates/craft-plugin" }
+craft-plugin-wasm = { path = "../../solidcraft/crates/craft-plugin-wasm" }
+serde_json = "1"
+gears = { path = ".." }
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.dev]
+opt-level = 1
+debug = false

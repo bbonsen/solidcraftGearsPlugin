@@ -403,7 +403,7 @@ impl BevelGear {
     }
 
     /// Apex height above the heel's pitch circle.
-    fn apex_height(&self) -> f64 {
+    pub fn apex_height(&self) -> f64 {
         self.pitch_radius() / self.pitch_angle().tan()
     }
 
@@ -478,32 +478,42 @@ impl BevelGear {
     /// the face; a sweep from there towards the apex, shrinking, rebuilds the cones exactly.
     /// (Laying the outline into the plane instead, as before, thinned the teeth by cos² δ.)
     pub fn profile(&self) -> Result<Vec<[f64; 2]>, (&'static str, String)> {
+        assemble(self.teeth, &self.back_flank(self.backlash, 1.0)?, 0.0)
+    }
+
+    /// Where the back-cone point `d` mm out from the pitch circle (along the back cone, + towards
+    /// the tip) lands on the back face, projected from the apex: its radius there.
+    pub fn projected(&self, d: f64) -> f64 {
+        let (sin, cos) = self.pitch_angle().sin_cos();
+        (self.pitch_radius() + d * cos) * self.apex_distance() / (self.apex_height() - d * sin)
+    }
+
+    /// One flank of the back-face section (radius rising, half-angle of the tooth), for a tooth
+    /// thinned by `backlash` and `addendum` modules tall.
+    pub fn back_flank(&self, backlash: f64, addendum: f64) -> Result<Flank, (&'static str, String)> {
         self.validate()?;
         let delta = self.pitch_angle();
-        let (sin, cos) = delta.sin_cos();
+        let cos = delta.cos();
         let r = self.pitch_radius();
         let rv = r / cos;
         let m = self.module;
-        let (apex, back) = (self.apex_height(), self.back_offset());
-        if self.end_height() >= apex {
+        if self.end_height() >= self.apex_height() {
             return Err(("teeth", "the gear is too flat for teeth this size: the face reaches the cone apex; use a smaller module or face width".into()));
         }
-        let virt = Circles { pitch: rv, base: rv * self.pressure_angle.to_radians().cos(), tip: rv + m, root: rv - 1.25 * m };
-        let half_pitch = (PI * m / 2.0 - self.backlash) / (2.0 * rv);
+        let virt = Circles { pitch: rv, base: rv * self.pressure_angle.to_radians().cos(), tip: rv + addendum * m, root: rv - 1.25 * m };
+        let half_pitch = (PI * m / 2.0 - backlash) / (2.0 * rv);
         let vflank = involute_flank(&virt, self.pressure_angle.to_radians(), half_pitch, self.flank_points as usize)?;
-        let flank: Flank = vflank
+        Ok(vflank
             .iter()
             .map(|&(rho, psi)| {
                 // On the back cone: d along it from the pitch circle, outward and up.
                 let d = rho - rv;
-                let (radius, height) = (r + d * cos, d * sin);
-                // The arc along its circle is kept, so the angle about the axis is arc / radius.
-                let angle = rho * psi / radius;
-                // Projected from the apex onto the back face: the angle stays, the radius scales.
-                (radius * (apex - back) / (apex - height), angle)
+                let radius = r + d * cos;
+                // The arc along its circle is kept, so the angle about the axis is arc / radius;
+                // projected from the apex onto the back face, the angle stays.
+                (self.projected(d), rho * psi / radius)
             })
-            .collect();
-        assemble(self.teeth, &flank, 0.0)
+            .collect())
     }
 }
 
@@ -662,9 +672,9 @@ impl Worm {
 ///   module · cos β2 / cos β1 (it grows with the offset);
 /// - pitch cone angles as for a bevel pair with the same tooth counts.
 ///
-/// Each member's teeth are a conical spiral: the heel profile (Tredgold, in the transverse
-/// plane) swept towards the apex while it shrinks and twists, the twist chosen so the teeth
-/// cross the mean cone at the spiral angle. This is not a generated hypoid flank.
+/// These fix each member's cones (pitch, face, root, back and front). The teeth are made in
+/// `generate`: the ring gear's tooth spaces cut by a face-mill cutter (Formate), the pinion
+/// generated from the ring gear.
 #[derive(Clone, Debug)]
 pub struct Hypoid {
     pub gear_teeth: u32,
@@ -689,9 +699,6 @@ pub struct HypoidMember {
     pub bevel: BevelGear,
     /// Spiral angle, radians.
     pub spiral: f64,
-    /// Twist over the whole sweep (back face to the toe's tip circle) for a right-hand member,
-    /// radians.
-    pub twist: f64,
 }
 
 impl Hypoid {
@@ -742,11 +749,7 @@ impl Hypoid {
             face_width: face,
         };
         bevel.validate()?;
-        let mean_radius = bevel.pitch_radius() * (1.0 - bevel.face() / (2.0 * bevel.cone_distance()));
-        // Turn per axial length that puts the teeth at the spiral angle on the mean cone (over the
-        // face, F·tanβ / r_mean in F·cos δ), carried over the whole sweep.
-        let rate = bevel.face() * spiral.tan() / mean_radius / (bevel.face() * bevel.pitch_angle().cos());
-        Ok(HypoidMember { twist: rate * bevel.axial_length(), spiral, bevel })
+        Ok(HypoidMember { spiral, bevel })
     }
 
     /// (gear, pinion).
@@ -1651,13 +1654,7 @@ mod tests {
         // Pitch cones still complement each other.
         assert!((g.bevel.pitch_angle() + p.bevel.pitch_angle() - PI / 2.0).abs() < 1e-12);
         assert_eq!(g.bevel.face(), p.bevel.face());
-        // Twist puts the teeth at the spiral angle on the mean cone: the turn per axial length,
-        // over the face's axial length F·cos δ, moves the mean pitch point F·tan β sideways.
         for m in [&g, &p] {
-            let rm = m.bevel.pitch_radius() * (1.0 - m.bevel.face() / (2.0 * m.bevel.cone_distance()));
-            let rate = m.twist / m.bevel.axial_length();
-            let face_axial = m.bevel.face() * m.bevel.pitch_angle().cos();
-            assert!(((rate * face_axial * rm / m.bevel.face()).atan() - m.spiral).abs() < 1e-12);
             assert!(m.bevel.profile().is_ok());
         }
         // No offset gives a spiral bevel pair with equal spiral angles.
@@ -2201,59 +2198,4 @@ mod tests {
             assert!(n > 100 && deep > 0.5, "{z1}:{z2}: {n} {deep}");
         }
     }
-
-    #[test]
-    fn a_straight_hypoid_pair_meshes_and_spiral_overlap_stays_bounded() {
-        // Spiral angle 0 and offset 0: a straight bevel pair built through the hypoid sizing.
-        let base = Hypoid {
-            gear_teeth: 37,
-            pinion_teeth: 11,
-            module: 2.0,
-            pressure_angle: 20.0,
-            spiral_angle: 0.0,
-            offset: 0.0,
-            backlash: 0.1,
-            flank_points: 10,
-            face_width: 0.0,
-        };
-        let pair = |h: &Hypoid| {
-            let (g, p) = h.members().unwrap();
-            let (gt, pt) = (g.twist, -p.twist); // right-hand gear, left-hand pinion
-            let fr = bevel_pair_frame(&g.bevel, &p.bevel, h.offset, gt, pt);
-            let gc = Cone { b: &g.bevel, section: g.bevel.profile().unwrap(), twist: gt };
-            let pc = Cone { b: &p.bevel, section: p.bevel.profile().unwrap(), twist: pt };
-            clash(&gc, &pc, &fr)
-        };
-        assert_eq!(pair(&base).0, 0);
-        // Spiral teeth swept and twisted from a Tredgold profile are not generated flanks: they
-        // overlap, both ways (measured 0.85–1.16 module over spiral 5–40°, offset 4–12; 0.22 at
-        // 5° without offset; `measure_spiral_overlap_grid`). The entry's warning says "around one
-        // module (up to 1.2)"; keep it true.
-        for (spiral, offset) in [(10.0, 0.0), (20.0, 4.0), (30.0, 0.0), (30.0, 8.0), (40.0, 4.0)] {
-            let (_, deep) = pair(&Hypoid { spiral_angle: spiral, offset, ..base.clone() });
-            assert!(deep < 1.3 * 2.0, "spiral {spiral}, offset {offset}: {deep} mm");
-        }
-    }
-
-    /// Prints how deep spiral pairs overlap: `cargo test --release measure_spiral -- --ignored --nocapture`.
-    #[test]
-    #[ignore]
-    fn measure_spiral_overlap_grid() {
-        let mut worst: f64 = 0.0;
-        for spiral in [5.0, 10.0, 20.0, 30.0, 40.0] {
-            for offset in [0.0, 4.0, 8.0, 12.0] {
-                let h = Hypoid { gear_teeth: 37, pinion_teeth: 11, module: 2.0, pressure_angle: 20.0, spiral_angle: spiral, offset, backlash: 0.1, flank_points: 10, face_width: 0.0 };
-                let Ok((g, p)) = h.members() else { continue };
-                let (gt, pt) = (g.twist, -p.twist);
-                let fr = bevel_pair_frame(&g.bevel, &p.bevel, offset, gt, pt);
-                let gc = Cone { b: &g.bevel, section: g.bevel.profile().unwrap(), twist: gt };
-                let pc = Cone { b: &p.bevel, section: p.bevel.profile().unwrap(), twist: pt };
-                let (_, d) = clash(&gc, &pc, &fr);
-                worst = worst.max(d / 2.0);
-                println!("spiral {spiral:4} E={offset:4}: {:.2} module", d / 2.0);
-            }
-        }
-        println!("WORST {worst:.2} module");
-    }
 }
-

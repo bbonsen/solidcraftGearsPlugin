@@ -7,7 +7,7 @@ Run from the repository root: python3 tools/make_manifest.py
 import json
 import pathlib
 
-VERSION = "0.14.0"
+VERSION = "0.15.0"
 
 TYPES = [
     ("spur", "Spur gear"),
@@ -130,7 +130,7 @@ props = {
     "pitch_geometry": {"type": "boolean", "title": "Pitch circle", "default": False,
                        "x-solidcraft-visible-when": but("worm", "cycloidal-drive")},
     "plane": {"type": "string", "title": "Plane", "enum": ["XY", "XZ", "YZ"], "default": "XY"},
-    "flank_points": integer("Points per flank", but("cycloidal-drive"), 8, minimum=2, maximum=40),
+    "flank_points": integer("Points per flank", but("cycloidal-drive", "hypoid"), 8, minimum=2, maximum=40),
 }
 
 # Defaults that differ by type (the plugin's own defaults when a field is left out). Every type
@@ -171,9 +171,9 @@ manifest = {
         "commands": sorted([
             "component.activate", "component.create", "document.inspect", "occurrence.move",
             "sketch.circle.center", "sketch.create", "sketch.finish", "sketch.line",
-            "solid.extrude", "solid.loft", "solid.revolve", "solid.sweep",
+            "solid.extrude", "solid.loft", "solid.pattern.circular", "solid.revolve", "solid.sweep",
         ]),
-        "limits": {"fuel": 200000000, "memory_mib": 32, "deadline_ms": 15000},
+        "limits": {"fuel": 60000000000, "memory_mib": 64, "deadline_ms": 30000},
         "entries": [{
             "name": "gear",
             "slots": [{"kind": "menu", "name": "Gear"}, {"kind": "ribbon", "name": "Gear"}],

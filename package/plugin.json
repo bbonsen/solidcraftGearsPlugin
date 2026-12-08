@@ -1,7 +1,7 @@
 {
  "id": "gears",
  "name": "Gears",
- "version": "0.14.0",
+ "version": "0.15.0",
  "description": "Spur, helical, herringbone, internal, planetary, rack, bevel, hypoid, worm and cycloidal gears from one Gear command.",
  "capabilities": [
   "commands@0.1"
@@ -19,13 +19,14 @@
    "sketch.line",
    "solid.extrude",
    "solid.loft",
+   "solid.pattern.circular",
    "solid.revolve",
    "solid.sweep"
   ],
   "limits": {
-   "fuel": 200000000,
-   "memory_mib": 32,
-   "deadline_ms": 15000
+   "fuel": 60000000000,
+   "memory_mib": 64,
+   "deadline_ms": 30000
   },
   "entries": [
    {
@@ -902,7 +903,6 @@
          "planetary",
          "rack",
          "bevel",
-         "hypoid",
          "worm",
          "worm-wheel",
          "cycloidal"
@@ -927,7 +927,6 @@
            "planetary",
            "rack",
            "bevel",
-           "hypoid",
            "worm",
            "worm-wheel"
           ]
