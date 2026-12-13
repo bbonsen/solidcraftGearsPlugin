@@ -505,6 +505,7 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
         Kind::Spur | Kind::Helical | Kind::WormWheel => {
             let (g, right, mut extra) = if kind == Kind::WormWheel {
                 let w = worm(params, &c)?;
+                w.check_wheel().map_err(profile_err)?;
                 let right = hand(params)?;
                 let g = w.wheel(int(params, "teeth", 30)?);
                 let wc = w.circles();
@@ -1225,7 +1226,10 @@ pub fn build(host: &mut dyn Host, kind: Kind, params: &Value) -> Result<Value, F
                 "length_mm": len,
                 "sections": sections,
                 "profile_points": points,
-                "mating_note": "make the wheel with the worm-wheel entry using the same module, starts, diameter factor, pressure angle and hand",
+                "mating_note": match w.check_wheel() {
+                    Ok(()) => "make the wheel with the worm-wheel entry using the same module, starts, diameter factor, pressure angle and hand".to_owned(),
+                    Err((_, why)) => format!("no worm wheel can be made for this worm: the diameter factor {why}"),
+                },
             }))
         }
     }
@@ -1619,6 +1623,31 @@ mod tests {
         assert!((out["pitch_diameter_mm"].as_f64().unwrap() - 60.0).abs() < 1e-9);
         assert!((out["centre_distance_mm"].as_f64().unwrap() - 40.0).abs() < 1e-9);
         assert_eq!(out["ratio"], json!(15.0));
+    }
+
+    #[test]
+    fn worm_wheel_lead_angle_limit_names_the_inputs() {
+        // 6 starts on q = 5 is a valid worm (lead angle 50.2 degrees), but its wheel would be a
+        // helical gear past 45 degrees: the error names the diameter factor, before any geometry.
+        let mut h = Fake::default();
+        let wheel = build(&mut h, Kind::WormWheel, &json!({"starts": 6, "diameter_factor": 5}));
+        match wheel {
+            Err(Failure::Input("diameter_factor", why)) => assert!(why.contains("at least 6") && why.contains("at most 5 starts"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(h.0.is_empty(), "{:?}", h.0);
+        // The worm builds, and its reply says that no wheel can be made for it.
+        let mut h = Fake::default();
+        let out = build(&mut h, Kind::Worm, &json!({"starts": 6, "diameter_factor": 5})).unwrap();
+        let note = out["mating_note"].as_str().unwrap();
+        assert!(note.starts_with("no worm wheel") && note.contains("at least 6"), "{note}");
+        // At the limit, q = starts, the wheel is a 45 degree helical gear.
+        let mut h = Fake::default();
+        let out = build(&mut h, Kind::WormWheel, &json!({"starts": 6, "diameter_factor": 6})).unwrap();
+        assert!((out["helix_angle_deg"].as_f64().unwrap() - 45.0).abs() < 1e-9);
+        let mut h = Fake::default();
+        let out = build(&mut h, Kind::Worm, &json!({"starts": 6, "diameter_factor": 6})).unwrap();
+        assert!(out["mating_note"].as_str().unwrap().starts_with("make the wheel"));
     }
 
     #[test]

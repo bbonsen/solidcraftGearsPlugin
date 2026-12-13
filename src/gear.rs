@@ -646,6 +646,26 @@ impl Worm {
         assemble(self.starts, &flank, rotation)
     }
 
+    /// Whether `wheel` can make a wheel for this worm. The wheel is a helical gear whose helix
+    /// angle is the worm's lead angle, atan(starts / q), and helical gears go up to 45 degrees,
+    /// so the starts may not exceed the diameter factor. The error names the diameter factor,
+    /// which the user can raise (or lower the starts).
+    pub fn check_wheel(&self) -> Result<(), (&'static str, String)> {
+        if f64::from(self.starts) > self.diameter_factor {
+            return Err((
+                "diameter_factor",
+                format!(
+                    "must be at least {} for a worm wheel with {} starts: the wheel's helix angle is the worm's lead angle, atan(starts / diameter factor) = {:.1} degrees, and may be at most 45; or use at most {} starts",
+                    self.starts,
+                    self.starts,
+                    self.lead_angle().to_degrees(),
+                    self.diameter_factor.floor()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     /// The matching wheel, as the helical gear that meshes with this worm on crossed axes:
     /// transverse module and pressure angle equal the worm's axial ones, helix angle equals the
     /// worm's lead angle, same hand. Not throated.
