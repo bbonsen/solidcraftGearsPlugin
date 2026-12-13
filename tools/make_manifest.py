@@ -7,7 +7,7 @@ Run from the repository root: python3 tools/make_manifest.py
 import json
 import pathlib
 
-VERSION = "0.15.0"
+VERSION = "0.15.1"
 
 TYPES = [
     ("spur", "Spur gear"),

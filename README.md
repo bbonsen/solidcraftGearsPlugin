@@ -34,13 +34,13 @@ versions cannot draw it. On SolidCraft 0.43.0–0.45.x, use
 [Gears 0.11.1](https://github.com/bbonsen/solidcraftGearsPlugin/tree/0.11.1-last-for-0.43),
 which has one command per type. (SolidCraft 0.42.0 crashes on Run with any version.)
 
-Download `gears-0.15.0.zip` from the
+Download `gears-0.15.1.zip` from the
 [latest release](https://github.com/bbonsen/solidcraftGearsPlugin/releases/latest). In SolidCraft
 (desktop), open **Preferences > Plugins > Install plugin…** and pick it. (Take the zip named
 `gears-…zip`, not GitHub's "Source code" archives.) It asks for no permissions. You can also install it from a script:
 
 ```json
-[{"command":"plugin.install","params":{"path":"gears-0.15.0.zip"}}]
+[{"command":"plugin.install","params":{"path":"gears-0.15.1.zip"}}]
 ```
 
 To upgrade an earlier version by script, add `"replace": true`. In Preferences, remove the old version first if installing over it is refused.
@@ -483,7 +483,7 @@ would differ near the root.
 ```bash
 rustup target add wasm32-unknown-unknown
 cargo install wasm-tools
-./build.sh          # tests, builds the component, writes gears-0.15.0.zip
+./build.sh          # tests, builds the component, writes gears-0.15.1.zip
 ```
 
 `host-check/` runs the packaged component inside SolidCraft's real runtime crate

@@ -50,6 +50,9 @@ fn main() {
         ("worm", "1 start, defaults", json!({})),
         ("worm", "2 starts, 30 turns", json!({"starts": 2, "length": 377})),
         ("worm-wheel", "30 teeth for 1-start worm", json!({"teeth": 30})),
+        ("worm", "6 starts on q 5 (no wheel)", json!({"starts": 6, "diameter_factor": 5})),
+        ("worm-wheel", "bad: 6 starts on q 5", json!({"starts": 6, "diameter_factor": 5})),
+        ("worm-wheel", "6 starts on q 6 (45 deg)", json!({"starts": 6, "diameter_factor": 6})),
         ("rack", "defaults (with 16-tooth pinion)", json!({})),
         ("rack", "500 teeth, pinion bore 8", json!({"teeth": 500, "pinion_teeth": 24, "pinion_bore": 8})),
         ("rack", "bad: pinion bore too big", json!({"pinion_bore": 100})),
@@ -104,7 +107,7 @@ fn main() {
         println!("   calls ({}): {}", host.calls.len(), summary.join(" -> "));
         match result {
             Ok(v) => {
-                let keep = ["body", "bodies", "ratio_ring_fixed", "ratio", "tip_diameter_mm", "crowning_mm", "warnings", "pitch_diameter_mm", "twist_deg", "twist_each_half_deg", "pitch_angle_deg", "apex_distance_mm", "lead_mm", "sections", "centre_distance_mm", "helix_angle_deg", "hand", "offset_angle_deg"];
+                let keep = ["body", "bodies", "ratio_ring_fixed", "ratio", "tip_diameter_mm", "crowning_mm", "warnings", "pitch_diameter_mm", "twist_deg", "twist_each_half_deg", "pitch_angle_deg", "apex_distance_mm", "lead_mm", "sections", "centre_distance_mm", "helix_angle_deg", "hand", "offset_angle_deg", "mating_note"];
                 let short: serde_json::Map<String, Value> = v.as_object().unwrap().iter().filter(|(k, _)| keep.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
                 println!("   result: {}", Value::Object(short));
             }
