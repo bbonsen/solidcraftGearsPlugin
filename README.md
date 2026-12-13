@@ -250,7 +250,7 @@ The reply gives each gear's pitch angle, cone distance and apex distance (from i
 |---|---|---|
 | `module` | 2 | Axial module: the thread's axial pitch is π × module |
 | `starts` | 1 | Thread starts, 1–6. Gear ratio = wheel teeth / starts |
-| `diameter_factor` | 10 | q, 5–30: worm pitch diameter = q × module |
+| `diameter_factor` | 10 | q, 5–30: worm pitch diameter = q × module. A worm wheel needs q ≥ starts: its helix angle is the lead angle atan(starts / q), at most 45° |
 | `pressure_angle` | 20 | Axial pressure angle |
 | `hand` | right | `right` or `left` |
 | `length` | 6 axial pitches | Worm length in mm (`worm` only; at most 40 turns of the thread) |
