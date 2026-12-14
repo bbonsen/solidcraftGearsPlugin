@@ -3,6 +3,16 @@
 # Needs: rustup target add wasm32-unknown-unknown; cargo install wasm-tools
 set -euo pipefail
 cd "$(dirname "$0")"
+# The zip's name and the packaged manifest must name the same release (#4).
+python3 - <<'PY'
+import json, re, sys
+archive = "0.15.1"
+manifest = json.load(open("package/plugin.json"))["version"]
+generator = re.search(r'^VERSION = "([^"]+)"', open("tools/make_manifest.py").read(), re.M).group(1)
+if not (archive == manifest == generator):
+    sys.exit(f"version mismatch: archive {archive}, package/plugin.json {manifest}, "
+             f"tools/make_manifest.py {generator}; run python3 tools/make_manifest.py")
+PY
 cargo test --quiet
 cargo build --release --target wasm32-unknown-unknown
 wasm-tools component new target/wasm32-unknown-unknown/release/gears.wasm -o package/gears.wasm
