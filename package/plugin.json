@@ -1,7 +1,7 @@
 {
  "id": "gears",
  "name": "Gears",
- "version": "0.15.0",
+ "version": "0.15.1",
  "description": "Spur, helical, herringbone, internal, planetary, rack, bevel, hypoid, worm and cycloidal gears from one Gear command.",
  "capabilities": [
   "commands@0.1"

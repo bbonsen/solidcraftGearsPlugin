@@ -3,6 +3,7 @@
 # Needs: rustup target add wasm32-unknown-unknown; cargo install wasm-tools
 set -euo pipefail
 cd "$(dirname "$0")"
+python3 tools/make_manifest.py
 cargo test --quiet
 cargo build --release --target wasm32-unknown-unknown
 wasm-tools component new target/wasm32-unknown-unknown/release/gears.wasm -o package/gears.wasm

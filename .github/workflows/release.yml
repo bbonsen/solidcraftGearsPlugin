@@ -1,0 +1,79 @@
+# Publishes a GitHub release when the plugin's version changes on main.
+#
+# The version is VERSION in tools/make_manifest.py. When a push to main that changes it (or this
+# workflow) leaves it at a version
+# that has no release yet, this creates the tag v<version> at that commit and a release named
+# "Gears <version>", with release-notes/<version>.md as its text and gears-<version>.zip (built
+# by build.sh and committed) attached. It can also be run by hand from the Actions tab.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths: [tools/make_manifest.py, .github/workflows/release.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the version
+        id: version
+        run: |
+          version=$(python3 -c "import re; print(re.search(r'^VERSION = \"([0-9]+\.[0-9]+\.[0-9]+)\"', open('tools/make_manifest.py').read(), re.M).group(1))")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Version $version"
+
+      - name: Skip if already released
+        id: exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "v$VERSION is already released"
+            echo "released=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "released=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check the package
+        if: steps.exists.outputs.released == 'false'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          zip="gears-$VERSION.zip"
+          notes="release-notes/$VERSION.md"
+          test -f "$zip" || { echo "::error::$zip is missing: run ./build.sh and commit it"; exit 1; }
+          test -f "$notes" || { echo "::error::$notes is missing"; exit 1; }
+          # The zip's manifest must carry the same version.
+          python3 - "$zip" "$VERSION" <<'PY'
+          import json, sys, zipfile
+          path, version = sys.argv[1], sys.argv[2]
+          with zipfile.ZipFile(path) as z:
+              manifest = json.loads(z.read(f"gears-{version}/plugin.json"))
+          if manifest.get("version") != version:
+              sys.exit(f"::error::{path} holds version {manifest.get('version')}, not {version}")
+          print(f"{path}: version {version}, {len(z.namelist())} files")
+          PY
+
+      - name: Publish
+        if: steps.exists.outputs.released == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "v$VERSION" "gears-$VERSION.zip" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Gears $VERSION" \
+            --notes-file "release-notes/$VERSION.md"

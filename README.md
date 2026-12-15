@@ -486,6 +486,12 @@ cargo install wasm-tools
 ./build.sh          # tests, builds the component, writes gears-0.15.1.zip
 ```
 
+To release: bump `VERSION` in `tools/make_manifest.py`, run `./build.sh`, add
+`release-notes/<version>.md`, and commit all of it (the zip included) to `main`. The Release
+workflow (`.github/workflows/release.yml`) then tags `v<version>` and publishes the release with
+those notes and the zip, after checking that the zip's manifest carries that version. It does
+nothing when that version is already released, and can be run by hand from the Actions tab.
+
 `host-check/` runs the packaged component inside SolidCraft's real runtime crate
 (`craft-plugin-wasm`), using a host that records each command call. It expects a SolidCraft
 checkout next to this repository:
