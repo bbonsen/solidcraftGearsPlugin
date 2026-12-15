@@ -1,3 +1,5 @@
+![Gear design, a SolidCraft plugin: 3D models of the spur, helical, herringbone, bevel, hypoid, worm and worm wheel, rack and pinion, planetary, cycloidal and cycloidal-drive gears it builds](icons/banner.png)
+
 # Gears: a SolidCraft plugin
 
 Twelve kinds of gear for [SolidCraft](https://github.com/tangency-labs/solidcraft), behind one
@@ -85,6 +87,16 @@ the top shows them), and every one passes SolidCraft's icon check, which matters
 dropdown shows pictures only when every option has one. `icons/contact-sheet.png` shows them at
 the 24 px dropdown size in the light and dark themes, and `tools/make_overview.py` redraws the
 overview.
+
+**The banner** at the top (`icons/banner.png`, the picture SolidCraft's plugin list shows) is a
+render of real models: `engine-check`'s `banner_meshes` builds each type with the packaged plugin
+in SolidCraft's engine and writes each body as an STL, and `tools/make_banner.py` lays them out
+and renders them with three.js in headless Chromium:
+
+```bash
+(cd engine-check && cargo run --release --bin banner_meshes -- /tmp/gear-meshes)
+python3 tools/make_banner.py /tmp/gear-meshes
+```
 
 They are drawn from the plugin's own geometry code (`cargo run --example icons` rewrites them):
 the real tooth outlines for spur, internal, planetary, rack and pinion, worm wheel and both
