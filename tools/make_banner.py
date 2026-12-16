@@ -24,7 +24,7 @@ if not (cache / "node_modules" / "three" / "package.json").exists():
     cache.mkdir(parents=True, exist_ok=True)
     subprocess.run(["npm", "install", "--prefix", str(cache), f"three@{THREE}"], check=True)
 
-W, H = 1280, 640
+W, H = 1280, 720
 SCENE_W = 820
 STEEL = {"color": "#c9ced6", "metalness": 0.35, "roughness": 0.42}
 DARK = {"color": "#7d8794", "metalness": 0.4, "roughness": 0.45}
@@ -55,7 +55,7 @@ ITEMS = [
 LAYOUT = {
     "width": W, "height": H, "items": ITEMS, "edge": "#2b2f36", "shadow": 0.22,
     "materials": {"steel": STEEL, "dark": DARK, "brass": BRASS, "accent": ACCENT},
-    "camera": {"from": [420, 520, 520], "at": [20, 30, 0], "size": 128, "focus": SCENE_W},
+    "camera": {"from": [420, 520, 520], "at": [34, 30, 0], "size": 140, "focus": SCENE_W},
 }
 ARGS = json.loads(os.environ.get("BANNER_LAYOUT", "{}"))
 LAYOUT["camera"].update(ARGS.get("camera", {}))

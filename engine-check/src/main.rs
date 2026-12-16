@@ -65,6 +65,8 @@ fn turn(s: &mut Session, occurrence: &Value, axis: [f64; 3], origin: [f64; 3], a
 }
 
 fn main() {
+    // SolidCraft 0.6x registers its command families at start-up; the gears need none of CAM.
+    solidcraft_engine::cmd::install(&[("cam", &[])]);
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../package");
     let manifest = craft_plugin::parse_manifest(&std::fs::read(dir.join("plugin.json")).unwrap(), "gears").expect("manifest");
     let wasm = std::fs::read(dir.join("gears.wasm")).unwrap();
