@@ -513,6 +513,18 @@ git clone --depth 1 --branch v0.49.1 https://github.com/tangency-labs/solidcraft
 cd host-check && cargo run --release
 ```
 
+`engine-check/` uses the same checkout, with SolidCraft's whole engine. As it stands it is for
+SolidCraft 0.6x, which needs its command families registered at start-up. SolidCraft 0.55.0, the
+version the hypoid check above was recorded with, has no function for that, so leave it out there:
+
+```bash
+cd engine-check
+cargo run --release --bin engine-check                        # SolidCraft 0.6x checkout
+cargo run --release --bin engine-check --no-default-features  # SolidCraft v0.55.0 checkout
+```
+
+`banner_meshes` takes the same switch.
+
 `wit/plugin.wit` is copied unchanged from SolidCraft (`crates/craft-plugin/wit/plugin.wit`,
 MIT OR Apache-2.0).
 
