@@ -6,6 +6,12 @@ publish = false
 
 [workspace]
 
+[features]
+# SolidCraft 0.6x needs its command families registered at start-up; 0.55.0 has no function for it.
+# For a 0.55.0 checkout, build with --no-default-features.
+default = ["register-commands"]
+register-commands = []
+
 [dependencies]
 solidcraft-engine = { path = "../../solidcraft/crates/engine" }
 craft-plugin = { path = "../../solidcraft/crates/craft-plugin" }
