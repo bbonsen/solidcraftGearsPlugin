@@ -1,8 +1,7 @@
 # Publishes a GitHub release when the plugin's version changes on main.
 #
-# The version is VERSION in tools/make_manifest.py. When a push to main that changes it (or this
-# workflow) leaves it at a version
-# that has no release yet, this creates the tag v<version> at that commit and a release named
+# The version is VERSION in tools/make_manifest.py. When a push to main that changes it, a release
+# archive, the release notes or this workflow leaves it at a version that has no release yet, this creates the tag v<version> at that commit and a release named
 # "Gears <version>", with release-notes/<version>.md as its text and gears-<version>.zip (built
 # by build.sh and committed) attached. It can also be run by hand from the Actions tab.
 name: Release
@@ -10,7 +9,13 @@ name: Release
 on:
   push:
     branches: [main]
-    paths: [tools/make_manifest.py, .github/workflows/release.yml]
+    # Everything the package check reads, so a commit that only fixes the zip or adds the notes
+    # retries a release that failed the check (#6).
+    paths:
+      - tools/make_manifest.py
+      - "gears-*.zip"
+      - "release-notes/**"
+      - .github/workflows/release.yml
   workflow_dispatch:
 
 permissions:
@@ -72,6 +77,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
+          # --target only applies when the tag is new: an existing tag must already be this commit,
+          # or the zip built here would be attached to other source (#7).
+          tagged=$(git ls-remote origin "refs/tags/v$VERSION" "refs/tags/v$VERSION^{}" | tail -n 1 | cut -f 1)
+          if [ -n "$tagged" ] && [ "$tagged" != "$(git rev-parse HEAD)" ]; then
+            echo "::error::Tag v$VERSION already exists at $tagged, not at the built commit $(git rev-parse HEAD)"
+            exit 1
+          fi
           gh release create "v$VERSION" "gears-$VERSION.zip" \
             --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" \
